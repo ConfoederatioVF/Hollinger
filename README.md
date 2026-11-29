@@ -78,6 +78,26 @@ All biome and climate NetCDF files are encoded as integer classification schemes
   - 14: Eo (Boreal oceanic), 15: Ec (Boreal continental)
   - 16: Ft (Polar tundra), 17: Fi (Polar ice cap)
 
+**Land Use (float32):**
+
+> [!TIP]
+> Hollinger is different from HYDE datasets in that it accounts for changing and marginal coastlines, as well as island nations. In addition, the temporal resolution is different: every 100 years up to 1700AD, every 10 years from 1700-1950AD, and every year up to 2026AD. Shifting cultivation rasters have also been disaggregated into 5-arcmin. resolution buckets rather than the coarser 1-deg. gridcell HYDE uses.
+
+- `conv_rangeland.nc`: Converted Rangeland, km^2/cell
+- `cropland.nc`: Cropland, km^2/cell
+- `grazing.nc`: Grazing, km^2/cell
+- `ir_norice.nc`: Irrigated non-rice cropland, km^2/cell
+- `ir_rice.nc`: Irrigated rice cropland, km^2/cell
+- `pasture.nc`: Pasture, km^2/cell
+- `rangeland.nc`: Rangeland, km^2/cell
+- `rf_norice.nc`: Rainfed non-rice cropland, km^2/cell
+- `rf_rice.nc`: Rice cropland, km^2/cell
+- `shifting.nc`: Shifting cultivation, km^2/cell
+- `tot_irri.nc`: Total irrigated cropland, km^2/cell
+- `tot_rainfed.nc`: Total rainfed cropland, km^2/cell
+- `tot_rice.nc`: Total rice cropland, km^2/cell
+- `uopp.nc`: Urban built-up area, km^2/cell
+
 ## Sources/Attribution.
 
 <details>
