@@ -9,11 +9,11 @@ tests/.stop_hooks/*.lock.json
 tests/diagnostics/*/spot_checks
 
 # File Extensions
-*.nc
-*.i16
 *.f32
 *.geojson
+*.i16
 *.mp4
+*.nc
 *.npz
 *.png
 *.pyc
