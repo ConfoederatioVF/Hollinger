@@ -272,6 +272,141 @@ class NetCDF4Writer {
 
     file.close();
   }
+
+  /**
+   * Writes a generic CF-1.8 compressed NetCDF-4 dataset for any Hollinger float32 indicator directly via h5wasm/node.
+   *
+   * @param {string} arg0_output_path
+   * @param {Object} arg1_spec
+   *  @param {Float64Array|Float32Array} arg1_spec.cell_area_km2
+   *  @param {Array<number>} [arg1_spec.chunk_shape=[1, 216, 432]]
+   *  @param {string} [arg1_spec.comment]
+   *  @param {number} [arg1_spec.compression_level=4]
+   *  @param {string} [arg1_spec.history]
+   *  @param {string} [arg1_spec.institution]
+   *  @param {Float32Array} arg1_spec.lat
+   *  @param {Float32Array} arg1_spec.lon
+   *  @param {string} [arg1_spec.long_name]
+   *  @param {string} [arg1_spec.source]
+   *  @param {string} [arg1_spec.title]
+   *  @param {string} [arg1_spec.units="km2"]
+   *  @param {string} arg1_spec.var_name
+   *  @param {Array<number>} arg1_spec.years
+   * @param {Function} arg2_get_slice_fn - Async or sync callback(year, t_idx) -> Float32Array(2160*4320)
+   *
+   * @returns {Promise<void>}
+   */
+  static async writeIndicatorNetCDF4 (arg0_output_path, arg1_spec, arg2_get_slice_fn) {
+    //Convert from parameters
+    let output_path = path.resolve(arg0_output_path);
+    let spec = arg1_spec;
+    let get_slice_fn = arg2_get_slice_fn;
+
+    //Declare local instance variables
+    let cell_area_f32 = Float32Array.from(spec.cell_area_km2);
+    let chunk_shape = spec.chunk_shape ? spec.chunk_shape : [1, 216, 432];
+    let comp_level = (spec.compression_level !== undefined) ? spec.compression_level : 4;
+    let dir_path = path.dirname(output_path);
+    let h5 = await this.getH5();
+    let height = spec.lat.length;
+    let num_times = spec.years.length;
+    let units = spec.units ? spec.units : "km2";
+    let var_name = spec.var_name;
+    let width = spec.lon.length;
+    let years_i32 = Int32Array.from(spec.years);
+
+    if (!fs.existsSync(dir_path))
+      fs.mkdirSync(dir_path, { recursive: true });
+    if (fs.existsSync(output_path))
+      fs.unlinkSync(output_path);
+
+    let file = new h5.File(output_path, "w");
+
+    file.create_attribute("Conventions", "CF-1.8");
+    file.create_attribute("title", spec.title || `${var_name}: Hollinger Global Land-Use Reconstruction (10000 BC - 2026 AD)`);
+    file.create_attribute("institution", spec.institution || "Project 1509 - SVEA / landuse_Hollinger");
+    file.create_attribute("source", spec.source || "HYDE 3.5 + Hollinger landarea.nc + Holdridge/Koppen-Geiger + FAOSTAT/WDI/GHSL/ArchaeoGLOBE");
+    file.create_attribute("comment", spec.comment || "Float32 km2 per 5-arcminute WGS84 gridcell. Sea/water/glaciated = 0.0. Year 0 = 1 AD matching HYDE. 2026 AD anchored to 2025 landarea.nc.");
+    file.create_attribute("history", spec.history || `Created ${new Date().toISOString()} by landuse_Hollinger Node.js pipeline`);
+
+    let time_ds = file.create_dataset({
+      data: years_i32,
+      dtype: "<i4",
+      name: "time",
+      shape: [num_times],
+    });
+    time_ds.create_attribute("standard_name", "time");
+    time_ds.create_attribute("long_name", "Signed calendar year (negative = BC, 0 = 1 AD matching HYDE, positive = AD)");
+    time_ds.create_attribute("units", "years");
+    time_ds.create_attribute("axis", "T");
+
+    let lat_ds = file.create_dataset({
+      data: spec.lat,
+      dtype: "<f4",
+      name: "lat",
+      shape: [height],
+    });
+    lat_ds.create_attribute("standard_name", "latitude");
+    lat_ds.create_attribute("long_name", "Latitude of gridcell centre");
+    lat_ds.create_attribute("units", "degrees_north");
+    lat_ds.create_attribute("axis", "Y");
+
+    let lon_ds = file.create_dataset({
+      data: spec.lon,
+      dtype: "<f4",
+      name: "lon",
+      shape: [width],
+    });
+    lon_ds.create_attribute("standard_name", "longitude");
+    lon_ds.create_attribute("long_name", "Longitude of gridcell centre");
+    lon_ds.create_attribute("units", "degrees_east");
+    lon_ds.create_attribute("axis", "X");
+
+    let area_ds = file.create_dataset({
+      data: cell_area_f32,
+      dtype: "<f4",
+      name: "cell_area_km2",
+      shape: [height],
+    });
+    area_ds.create_attribute("long_name", "Exact WGS84 ellipsoidal area of each 5-arcminute gridcell by latitude row");
+    area_ds.create_attribute("units", "km2");
+
+    let first_slice = await get_slice_fn(spec.years[0], 0);
+    let data_ds = file.create_dataset({
+      chunks: chunk_shape,
+      compression: comp_level,
+      data: first_slice,
+      dtype: "<f4",
+      maxshape: [num_times, height, width],
+      name: var_name,
+      shape: [1, height, width],
+    });
+    if (num_times > 1)
+      data_ds.resize([num_times, height, width]);
+    data_ds.create_attribute("long_name", spec.long_name || var_name);
+    data_ds.create_attribute("units", units);
+    data_ds.create_attribute("coordinates", "time lat lon");
+
+    try {
+      h5.Module.set_scale(file.file_id, "time", "time");
+      h5.Module.set_scale(file.file_id, "lat", "lat");
+      h5.Module.set_scale(file.file_id, "lon", "lon");
+      h5.Module.attach_scale(file.file_id, "cell_area_km2", "lat", 0);
+      h5.Module.attach_scale(file.file_id, var_name, "time", 0);
+      h5.Module.attach_scale(file.file_id, var_name, "lat", 1);
+      h5.Module.attach_scale(file.file_id, var_name, "lon", 2);
+    } catch (err) {
+      console.error(`[NetCDF4Writer] Warning: could not attach HDF5 dimension scales for ${var_name}:`, err.message);
+    }
+
+    for (let i = 1; i < num_times; i++) {
+      let year = spec.years[i];
+      let slice = await get_slice_fn(year, i);
+      data_ds.write_slice([[i, i + 1], [0, height], [0, width]], slice);
+    }
+
+    file.close();
+  }
 }
 
 module.exports = NetCDF4Writer;

@@ -49,8 +49,8 @@ def _init_worker(shards_dir_str: str) -> None:
   supp = np.load(inter_dir / "ghsl_supplement.npz")
   mapping = json.loads((inter_dir / "hyde_time_mapping.json").read_text(encoding="utf-8"))
 
-  ds_la = nc.Dataset(str(base_dir / "landarea" / "landarea.nc"), "r")
-  ds_hlz = nc.Dataset(str(base_dir / "climate" / "holdridge_lifezones.nc"), "r")
+  ds_la = nc.Dataset(str(paths["exports_dir"] / "landarea.nc"), "r")
+  ds_hlz = nc.Dataset(str(paths["exports_dir"] / "holdridge_lifezones.nc"), "r")
   hyde_ds = {
     "cropland": nc.Dataset(str(hyde_dir / "cropland.nc"), "r"),
     "grazing_land": nc.Dataset(str(hyde_dir / "grazing_land.nc"), "r"),
@@ -349,7 +349,7 @@ def main() -> None:
   classes = cfg["classes"]
   flag_values = [int(c["id"]) for c in classes]
   flag_meanings = " ".join(c["code"] for c in classes)
-  nc_path = paths["indicator_dir"] / enc["nc_filename"]
+  nc_path = paths["exports_dir"] / enc["nc_filename"]
 
   ds, data_var = hc.create_categorical_netcdf4(
     nc_path=nc_path,

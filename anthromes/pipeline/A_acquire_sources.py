@@ -216,10 +216,10 @@ def main() -> None:
     raise FileNotFoundError(f"land_area_per_cell.asc not found in {[str(p) for p in asc_candidates]}")
   print(f"  [OK] Verified HYDE land_area_per_cell.asc at {asc_path}")
 
-  # 5. Verify landarea/landarea.nc and climate/holdridge_lifezones.nc
-  verify_netcdf_file(base_dir / "landarea" / "landarea.nc", "land_area")
-  verify_netcdf_file(base_dir / "climate" / "holdridge_lifezones.nc", "holdridge_lifezones")
-  print("  [OK] Verified landarea/landarea.nc and climate/holdridge_lifezones.nc")
+  # 5. Verify exports/landarea.nc and exports/holdridge_lifezones.nc
+  verify_netcdf_file(paths["exports_dir"] / "landarea.nc", "land_area")
+  verify_netcdf_file(paths["exports_dir"] / "holdridge_lifezones.nc", "holdridge_lifezones")
+  print("  [OK] Verified exports/landarea.nc and exports/holdridge_lifezones.nc")
 
 
 if __name__ == "__main__":

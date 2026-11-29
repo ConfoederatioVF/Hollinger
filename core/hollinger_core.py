@@ -35,7 +35,7 @@ def resolve_paths(indicator: str = "landarea") -> dict:
     "intermediate_dir": ind_dir / "2.intermediates",
     "rasters_dir": ind_dir / "3.rasters",
     "pipeline_dir": ind_dir / "pipeline",
-    "nc_path": ind_dir / f"{indicator}.nc",
+    "nc_path": exports_dir / f"{indicator}.nc",
     "diagnostics_dir": tests_dir / "diagnostics" / indicator,
     "exports_dir": exports_dir,
     "previews_dir": exports_dir / "previews",

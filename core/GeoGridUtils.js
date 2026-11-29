@@ -271,6 +271,21 @@ class GeoGridUtils {
   }
 
   /**
+   * Formats a signed calendar year into the canonical HYDE filename token (e.g. "10000BC", "0AD", "2026AD").
+   *
+   * @param {number} arg0_year
+   *
+   * @returns {string}
+   */
+  static formatHydeYear (arg0_year) {
+    //Convert from parameters
+    let year = Math.trunc(Number(arg0_year));
+
+    //Return statement
+    return (year >= 0) ? `${year}AD` : `${Math.abs(year)}BC`;
+  }
+
+  /**
    * Builds the latitude and longitude centre arrays for the 5-arcminute WGS84 grid.
    *
    * @param {Object} [arg0_grid_config]
@@ -296,6 +311,21 @@ class GeoGridUtils {
 
     //Return statement
     return { lat: lat, lon: lon };
+  }
+
+  /**
+   * Builds the ordered array of 219 signed timestep years (-10000 to 2026) for Hollinger land-use indicators.
+   *
+   * @param {Object} arg0_landuse_config
+   *
+   * @returns {Array<number>}
+   */
+  static getLanduseTimestepYears (arg0_landuse_config) {
+    //Convert from parameters
+    let landuse_config = arg0_landuse_config;
+
+    //Return statement
+    return this.getTimestepYears(landuse_config);
   }
 
   /**
@@ -365,6 +395,68 @@ class GeoGridUtils {
   }
 
   /**
+   * Reads a 4320x2160 ESRI ASCII (.asc) grid into a Float32Array, replacing NODATA/negative values with 0.0.
+   *
+   * @param {string} arg0_file_path
+   * @param {Object} [arg1_options]
+   *  @param {boolean} [arg1_options.allow_negative=false]
+   *
+   * @returns {Float32Array}
+   */
+  static readEsriAsciiFloat32 (arg0_file_path, arg1_options) {
+    //Convert from parameters
+    let file_path = arg0_file_path;
+    let options = arg1_options ? arg1_options : {};
+
+    //Initialise options
+    if (options.allow_negative === undefined) options.allow_negative = false;
+
+    //Declare local instance variables
+    let allow_negative = Boolean(options.allow_negative);
+    let buf = fs.readFileSync(file_path, "utf8");
+    let header = {};
+    let idx = 0;
+    let line_count = 0;
+    let len = buf.length;
+
+    while (line_count < 6 && idx < len) {
+      let nl = buf.indexOf("\n", idx);
+      let end = (nl === -1) ? len : nl;
+      let line = buf.slice(idx, end).trim();
+      idx = end + 1;
+      if (!line) continue;
+      let parts = line.split(/\s+/);
+      if (parts.length >= 2) header[parts[0].toLowerCase()] = Number(parts[1]);
+      line_count++;
+    }
+
+    let ncols = Math.trunc(header.ncols || 4320);
+    let nrows = Math.trunc(header.nrows || 2160);
+    let nodata = (header.nodata_value !== undefined) ? header.nodata_value : -9999;
+    let out = new Float32Array(ncols*nrows);
+    let out_pos = 0;
+    let total = out.length;
+
+    while (idx < len && out_pos < total) {
+      let c = buf.charCodeAt(idx);
+      if (c <= 32) {
+        idx++;
+        continue;
+      }
+      let start = idx;
+      while (idx < len && buf.charCodeAt(idx) > 32) idx++;
+      let val = Number(buf.slice(start, idx));
+      if (!Number.isFinite(val) || val === nodata || (!allow_negative && val < 0.0))
+        out[out_pos++] = 0.0;
+      else
+        out[out_pos++] = val;
+    }
+
+    //Return statement
+    return out;
+  }
+
+  /**
    * Reads a raw binary Float32Array file from disk.
    *
    * @param {string} arg0_file_path
@@ -382,6 +474,46 @@ class GeoGridUtils {
 
     //Return statement
     return out;
+  }
+
+  /**
+   * Resolves all canonical scoped directories inside histmap/1.data_raw/landuse_Hollinger/ for a landuse indicator.
+   *
+   * @param {string} [arg0_indicator_id="cropland"]
+   *
+   * @returns {Object}
+   */
+  static resolveLandusePaths (arg0_indicator_id) {
+    //Convert from parameters
+    let indicator_id = arg0_indicator_id ? arg0_indicator_id : "cropland";
+
+    //Declare local instance variables
+    let base_dir = path.resolve(__dirname, "..");
+    let common_dir = path.join(base_dir, "common");
+    let core_dir = path.join(base_dir, "core");
+    let exports_dir = path.join(base_dir, "exports");
+    let landuse_dir = path.join(base_dir, "landuse");
+    let tests_dir = path.join(base_dir, "tests");
+
+    //Return statement
+    return {
+      base_dir: base_dir,
+      common_dir: common_dir,
+      core_dir: core_dir,
+      diagnostics_dir: path.join(tests_dir, "diagnostics", "landuse", indicator_id),
+      exports_dir: exports_dir,
+      intermediate_dir: path.join(landuse_dir, "2.intermediates"),
+      landuse_dir: landuse_dir,
+      nc_path: path.join(exports_dir, `${indicator_id}.nc`),
+      pipeline_dir: path.join(landuse_dir, "pipeline"),
+      previews_dir: path.join(exports_dir, "previews"),
+      rasters_dir: path.join(landuse_dir, "3.rasters", indicator_id),
+      raw_dir: path.join(landuse_dir, "1.raw_data"),
+      steering_dir: path.join(landuse_dir, "steering", indicator_id),
+      steering_root: path.join(landuse_dir, "steering"),
+      stop_hooks_dir: path.join(tests_dir, ".stop_hooks"),
+      tests_dir: tests_dir,
+    };
   }
 
   /**
@@ -415,7 +547,7 @@ class GeoGridUtils {
       indicator_dir: indicator_dir,
       intermediate_dir: path.join(indicator_dir, "2.intermediates"),
       lib_dir: core_dir,
-      nc_path: path.join(indicator_dir, `${indicator}.nc`),
+      nc_path: path.join(exports_dir, `${indicator}.nc`),
       pipeline_dir: path.join(indicator_dir, "pipeline"),
       previews_dir: path.join(exports_dir, "previews"),
       rasters_dir: path.join(indicator_dir, "3.rasters"),

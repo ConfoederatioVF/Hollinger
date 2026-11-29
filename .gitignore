@@ -1,6 +1,15 @@
-*.nc
-node_modules
+# Folders
 */1.raw_data
+
+landuse/steering
+node_modules/
+references/
+tests/
+tests/.stop_hooks/*.lock.json
+tests/diagnostics/*/spot_checks
+
+# File Extensions
+*.nc
 *.i16
 *.f32
 *.geojson
@@ -8,6 +17,6 @@ node_modules
 *.npz
 *.png
 *.pyc
-tests/
-tests/.stop_hooks/*.lock.json
-tests/diagnostics/*/spot_checks
+*.u8
+*.u16
+*.u32

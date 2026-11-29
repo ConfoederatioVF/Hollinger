@@ -581,7 +581,7 @@ def _init_worker(shards_dir_str: str, active_keys: tuple[str, ...]) -> None:
     "c_log_p": c_log_p,
     "polar_tbio_c": float(hcfg["polar_tbio_threshold_c"]),
     "frost_tcold_c": float(hcfg["subtropical_frost_tcold_c"]),
-    "land_nc": nc.Dataset(str(paths["base_dir"] / "landarea" / "landarea.nc"), "r"),
+    "land_nc": nc.Dataset(str(paths["exports_dir"] / "landarea.nc"), "r"),
   })
 
 
@@ -778,7 +778,7 @@ def open_climate_outputs(
     classes = sub_cfg["classes"]
     flag_values = [int(c["id"]) for c in classes]
     flag_meanings = " ".join(c["code"] for c in classes)
-    nc_path = paths["indicator_dir"] / sub_cfg["nc_filename"]
+    nc_path = paths["exports_dir"] / sub_cfg["nc_filename"]
     ds, var = hc.create_categorical_netcdf4(
       nc_path=nc_path,
       var_name=sub_cfg["var_name"],
@@ -831,7 +831,7 @@ def main() -> None:
   shards_dir = paths["intermediate_dir"] / "shards"
   shards_dir.mkdir(parents=True, exist_ok=True)
 
-  with nc.Dataset(str(paths["base_dir"] / "landarea" / "landarea.nc"), "r") as ds_land:
+  with nc.Dataset(str(paths["exports_dir"] / "landarea.nc"), "r") as ds_land:
     land_years = list(np.asarray(ds_land.variables["time"][:], dtype=np.int32).tolist())
     if land_years != years:
       raise ValueError("landarea.nc time axis does not match canonical 218 timesteps")

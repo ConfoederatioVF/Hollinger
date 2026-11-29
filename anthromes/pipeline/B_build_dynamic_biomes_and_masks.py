@@ -127,7 +127,7 @@ def main() -> None:
 
   # 3. Holdridge Life Zones modern anchor (1985)
   anchor_year = int(cls_cfg["biome_anchor_year"])
-  hlz_path = base_dir / "climate" / "holdridge_lifezones.nc"
+  hlz_path = paths["exports_dir"] / "holdridge_lifezones.nc"
   print(f"Extracting Holdridge Life Zones anchor at {anchor_year}...")
   with nc.Dataset(str(hlz_path), "r") as ds_hlz:
     hlz_years = list(np.asarray(ds_hlz.variables["time"][:], dtype=np.int32).tolist())
