@@ -306,23 +306,26 @@ class LanduseHarmoniser {
   }
 
   /**
-   * Maps a signed Hollinger year (-10000..2026) to the 218-timestep landarea/climate NetCDF index (clamping 2026 -> 2025).
+   * Maps a signed Hollinger year (-10000..2026) to the canonical 219-timestep landarea/climate NetCDF index.
    *
    * @param {number} arg0_year
-   * @param {Array<number>} arg1_hollinger_218_years
+   * @param {Array<number>} arg1_hollinger_years
    *
    * @returns {number}
    */
-  static getLandClimateIndex (arg0_year, arg1_hollinger_218_years) {
+  static getLandClimateIndex (arg0_year, arg1_hollinger_years) {
     //Convert from parameters
     let year = Math.trunc(Number(arg0_year));
-    let years_218 = arg1_hollinger_218_years;
+    let years_arr = arg1_hollinger_years;
 
-    if (year >= 2025) return years_218.length - 1;
-    let idx = years_218.indexOf(year);
+    //Declare local instance variables
+    let idx = years_arr.indexOf(year);
+
+    if (idx !== -1) return idx;
+    if (year <= years_arr[0]) return 0;
 
     //Return statement
-    return (idx !== -1) ? idx : (years_218.length - 1);
+    return years_arr.length - 1;
   }
 
   /**

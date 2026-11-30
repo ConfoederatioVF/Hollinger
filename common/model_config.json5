@@ -17,7 +17,7 @@
     min_island_area_km2: 0.001,
   },
 
-  //Timestep schedule: 218 keyframes (-10000..2025, 100-yr BCE, HYDE schedule from 0..2025)
+  //Timestep schedule: 219 keyframes (-10000..2026, 100-yr BCE, HYDE schedule from 0..2026)
   timesteps: {
     bce_start: -10000,
     bce_end: -100,
@@ -29,7 +29,7 @@
     ce_decade_end: 1950,
     ce_decade_step: 10,
     ce_annual_start: 1951,
-    ce_annual_end: 2025,
+    ce_annual_end: 2026,
     ce_annual_step: 1,
   },
 

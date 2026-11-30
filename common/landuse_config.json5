@@ -309,14 +309,27 @@
     { name: "Singapore", iso3: "SGP", iso_num: 702, boxes: [[1.15, 1.48, 103.6, 104.1]], settlement_year: 1200 },
   ],
 
-  //Pass-4 quantitative & continuity audit thresholds
+  //Pass-4 quantitative, habitation & optical-diff audit thresholds
   audit: {
-    common_breakpoints: [-10000, -5000, -2000, 0, 1000, 1500, 1700, 1850, 1900, 1950, 1980, 2000, 2010, 2020, 2025],
+    common_breakpoints: [-10000, -5000, -2000, 0, 900, 1000, 1500, 1700, 1850, 1900, 1950, 1980, 2000, 2010, 2020, 2025],
     marginal_coast_ratio_max: 1.5,
     marginal_coast_ratio_min: 0.5,
+    max_antarctica_nonzero_px: 0,
+    max_border_cliff_ratio_vs_hyde: 1.08,
     max_boundary_intensity_jump: 0.1,
+    max_half_deg_ratio_vs_hyde: 1.08,
     max_identity_error_km2: 0.001,
+    max_optical_erasure_pct: 3.0,
+    max_optical_spillover_pct: 3.0,
+    max_pre1900_high_arctic_noncore_px: 0,
+    max_shifting_1deg_diff_ratio: 1.6,
+    max_shifting_1deg_zero_ratio: 1.6,
+    max_uninhabited_remote_px: 0,
+    min_coverage_iou_001_pct: 90.0,
+    min_coverage_iou_005_pct: 95.0,
+    min_optical_grad_ratio: 0.8,
     min_overlap_similarity_pct: 95.0,
-    shifting_breakpoints: [-10000, -5000, -3000, -1000, 0, 1000, 1500, 1700, 1850, 1900, 1950, 1980, 2000, 2010, 2020, 2023],
+    min_pearson_r: 0.97,
+    shifting_breakpoints: [-10000, -5000, -3000, -1000, 0, 900, 1000, 1500, 1700, 1850, 1900, 1950, 1980, 2000, 2010, 2020, 2023],
   },
 }

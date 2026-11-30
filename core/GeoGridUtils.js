@@ -171,12 +171,12 @@ class GeoGridUtils {
   }
 
   /**
-   * Encodes a Float32Array as a big-endian IEEE 754 float32 RGBA GeoPNG using sharp.
+   * Encodes a Float32Array as a big-endian IEEE 754 float32 RGBA GeoPNG using sharp and SIMD swap32.
    *
    * @param {string} arg0_file_path
    * @param {Float32Array} arg1_data
    * @param {Object} [arg2_options]
-   *  @param {number} [arg2_options.compression_level=6]
+   *  @param {number} [arg2_options.compression_level=1]
    *  @param {number} [arg2_options.height=2160]
    *  @param {number} [arg2_options.width=4320]
    *
@@ -189,7 +189,7 @@ class GeoGridUtils {
     let options = arg2_options ? arg2_options : {};
 
     //Initialise options
-    if (options.compression_level === undefined) options.compression_level = 6;
+    if (options.compression_level === undefined) options.compression_level = 1;
     if (options.height === undefined) options.height = 2160;
     if (options.width === undefined) options.width = 4320;
 
@@ -203,8 +203,12 @@ class GeoGridUtils {
       fs.mkdirSync(dir_path, { recursive: true });
 
     let rgba_buf = Buffer.allocUnsafe(total_pixels*4);
-    for (let i = 0; i < total_pixels; i++)
-      rgba_buf.writeFloatBE(data[i], i*4);
+    let f32_view = new Float32Array(rgba_buf.buffer, rgba_buf.byteOffset, total_pixels);
+    for (let i = 0; i < total_pixels; i++) {
+      let v = data[i];
+      f32_view[i] = Number.isFinite(v) ? v : 0.0;
+    }
+    rgba_buf.swap32();
 
     await sharp(rgba_buf, {
       raw: {
@@ -214,8 +218,8 @@ class GeoGridUtils {
       },
     })
       .png({
-        compressionLevel: options.compression_level,
         adaptiveFiltering: false,
+        compressionLevel: options.compression_level,
       })
       .toFile(file_path);
   }
@@ -329,7 +333,7 @@ class GeoGridUtils {
   }
 
   /**
-   * Builds the exact ordered array of 218 signed timestep years (-10000 to 2025).
+   * Builds the exact ordered array of 219 signed timestep years (-10000 to 2026).
    *
    * @param {Object} arg0_model_config
    *

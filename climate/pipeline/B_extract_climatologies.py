@@ -261,7 +261,7 @@ def extract_ccsm3_climatologies(cfg: dict, years: list[int], raw_trace_dir: Path
 
 
 def extract_cru_climatologies(cfg: dict, years: list[int], raw_cru_dir: Path, out_npz: Path) -> dict:
-  """Extracts 30-yr centred monthly CRU TS 4.10 climatologies (1900..2025) + 1970-2000 & 1960-1990 normals."""
+  """Extracts 30-yr centred monthly CRU TS 4.10 climatologies (1900..2026) + 1970-2000 & 1960-1990 normals."""
   ds_cfg = cfg["downscaling"]
   hw = int(ds_cfg["modern_window_half_yrs"])
   wc_s, wc_e = int(ds_cfg["worldclim_ref_start"]), int(ds_cfg["worldclim_ref_end"])
@@ -540,6 +540,7 @@ def extract_beyer2020_holocene(cfg: dict, raw_dir: Path, out_npz: Path) -> dict:
 def main() -> None:
   parser = argparse.ArgumentParser(description="Extract climate pipeline climatologies.")
   parser.add_argument("--beyer-only", action="store_true", help="Only extract Beyer2020 Holocene climatologies")
+  parser.add_argument("--cru-only", action="store_true", help="Only extract CRU TS 4.10 climatologies")
   args = parser.parse_args()
 
   paths = hc.resolve_paths("climate")
@@ -552,6 +553,11 @@ def main() -> None:
   if args.beyer_only:
     print("=== Step B4: Extracting Beyer2020 Holocene climatologies ===")
     extract_beyer2020_holocene(cfg, raw_dir, inter_dir / "beyer2020_holocene_climatologies.npz")
+    return
+
+  if args.cru_only:
+    print("=== Step B2: Extracting CRU TS 4.10 climatologies ===")
+    extract_cru_climatologies(cfg, years, raw_dir / "cru", inter_dir / "cru_climatologies.npz")
     return
 
   print("=== Step B1: Extracting CCSM3 TraCE-21ka climatologies ===")

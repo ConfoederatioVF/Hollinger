@@ -183,7 +183,7 @@ class NetCDF4Writer {
 
     //1. Global CF-1.8 metadata attributes
     file.create_attribute("Conventions", "CF-1.8");
-    file.create_attribute("title", "landarea: Dynamic Global Ice-Free Land Area and Glaciation (10000 BC - 2025 AD)");
+    file.create_attribute("title", "landarea: Dynamic Global Ice-Free Land Area and Glaciation (10000 BC - 2026 AD)");
     file.create_attribute("institution", "Project 1509 - SVEA / landuse_Hollinger Geomorphology Pipeline");
     file.create_attribute("source", "OSM Land Polygons, ETOPO 2022 (Bedrock & Surface), PMIP4 GLAC-1D, HydroLAKES v1.0, Global Dam Watch v1.0, Natural Earth Glaciers & Antarctic Ice Shelves, Curated Historical Reclamation & Paleolake Registries");
     file.create_attribute("comment", "Signed float32 km2 per 5-arcminute WGS84 cell. Positive (>0) = ice-free terrestrial land; Negative (<0) = glaciated area (grounded ice sheets, mountain glaciers, and permanent year-round floating ice shelves); Zero (0) = sea, seasonal sea ice, lakes, and impounded reservoirs. Precedence: Land > Glaciated > Sea. Year 0 corresponds to 1 AD (matching HYDE).");

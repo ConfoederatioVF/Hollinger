@@ -10,68 +10,10 @@ let TOTAL_PX = 9331200;
 
 /**
  * Pure computational kernels for Pass-3 shifting cultivation downscaling:
- * suitability weighting, HYDE 3.3 BCE/post-2023 interpolation, 1-degree Tobler pycnophylactic
- * smoothing, 5-arcminute intensity feathering, IPF budget capping, SIDS reconstruction, and paleo-shelf decay.
+ * suitability weighting, HYDE 3.3 BCE/post-2023 interpolation, strict 1-degree conservative
+ * Tobler (1979) pycnophylactic 5-arcminute downscaling, SIDS reconstruction, and paleo-shelf decay.
  */
 class ShiftingDownscaler {
-  /**
-   * Applies one light 3x3 fine-scale intensity feathering pass across cells with W_shift > 0
-   * to eliminate 1-degree block boundary seams prior to per-block IPF re-normalisation.
-   *
-   * @param {Float32Array} arg0_grid
-   * @param {Float32Array} arg1_avail
-   * @param {Float32Array} arg2_w_shift
-   * @param {Float32Array} arg3_scratch
-   */
-  static applyFineIntensityFeathering (arg0_grid, arg1_avail, arg2_w_shift, arg3_scratch) {
-    //Convert from parameters
-    let grid = arg0_grid;
-    let avail = arg1_avail;
-    let w_shift = arg2_w_shift;
-    let scratch = arg3_scratch;
-
-    //Declare local instance variables
-    let r_buf = scratch;
-
-    for (let i = 0; i < TOTAL_PX; i++)
-      r_buf[i] = (avail[i] > 1e-6 && w_shift[i] > 0.0) ? Math.min(1.0, grid[i]/avail[i]) : 0.0;
-
-    for (let y = 0; y < GRID_H; y++) {
-      let row_off = y*GRID_W;
-      let y_m1 = Math.max(0, y - 1);
-      let y_p1 = Math.min(GRID_H - 1, y + 1);
-
-      for (let x = 0; x < GRID_W; x++) {
-        let idx = row_off + x;
-        if (w_shift[idx] <= 0.0 || avail[idx] <= 1e-6) continue;
-
-        let r_self = r_buf[idx];
-        let w_sum = 0.0;
-        let wr_sum = 0.0;
-        let x_m1 = (x === 0) ? (GRID_W - 1) : (x - 1);
-        let x_p1 = (x === GRID_W - 1) ? 0 : (x + 1);
-        let xs = [x_m1, x, x_p1];
-
-        for (let ny = y_m1; ny <= y_p1; ny++) {
-          let nrow = ny*GRID_W;
-          for (let k = 0; k < 3; k++) {
-            let nx = xs[k];
-            let nidx = nrow + nx;
-            if (nidx === idx || w_shift[nidx] <= 0.0 || avail[nidx] <= 1e-6) continue;
-
-            let kw = (ny === y || nx === x) ? 2.0 : 1.0;
-            w_sum += kw;
-            wr_sum += kw*r_buf[nidx];
-          }
-        }
-
-        if (w_sum > 0.0) {
-          let r_blend = 0.65*r_self + 0.35*(wr_sum/w_sum);
-          grid[idx] = Math.min(avail[idx], Math.max(0.0, r_blend*avail[idx]));
-        }
-      }
-    }
-  }
 
   /**
    * Extends shifting cultivation onto exposed Holocene paleo-shelves (Sundaland, Sahul)
@@ -95,14 +37,22 @@ class ShiftingDownscaler {
     let stat = arg5_static;
 
     //Declare local instance variables
+    let b_maxln = stat.b_maxln || null;
     let core_dist = stat.core_dist_px;
     let core_nn = stat.core_nn_idx;
+    let ghsl25 = stat.ghsl_pop_2025;
+    let ghsl75 = stat.ghsl_pop_1975;
     let hyde_maxln = stat.hyde_maxln;
+    let la2025 = stat.la2025;
     let max_dist_px = 18.0;
     let pixel_sids_idx = stat.pixel_sids_idx;
     let scale_len = 4.5;
+    let year = stat.year || 0;
 
     for (let y = 0; y < GRID_H; y++) {
+      let lat = 90.0 - (y + 0.5)*(180.0/GRID_H);
+      if (lat <= -60.0) continue;
+
       let by = (y/BLOCK_PX) | 0;
       let b_row = by*BLOCK_W;
       let row_off = y*GRID_W;
@@ -111,10 +61,21 @@ class ShiftingDownscaler {
         let idx = row_off + x;
         if (avail[idx] <= 0.0 || w_shift[idx] <= 0.0 || hyde_maxln[idx] > 0.0) continue;
         if (pixel_sids_idx[idx] >= 0) continue;
-        if (b_target[b_row + ((x/BLOCK_PX) | 0)] > 0.0) continue;
+        let blk_id = b_row + ((x/BLOCK_PX) | 0);
+        if (b_target[blk_id] > 0.0 || (b_maxln && b_maxln[blk_id] > 0.0)) continue;
 
         let dist = core_dist[idx];
-        if (dist <= 0.0 || dist > max_dist_px) continue;
+        if (dist <= 0.0 || dist >= max_dist_px) continue;
+
+        if (dist > 3.0) {
+          if (la2025 && la2025[idx] > 0.0) {
+            let g25 = ghsl25 ? ghsl25[idx] : 0.0;
+            let g75 = ghsl75 ? ghsl75[idx] : 0.0;
+            if (!(lat > -50.0 && g25 >= 10.0 && (year >= 1950 || (g75 >= 5.0 && lat < 70.0)))) continue;
+          } else {
+            if (lat >= 70.0) continue;
+          }
+        }
 
         let nn_idx = core_nn[idx];
         let nn_y = (nn_idx/GRID_W) | 0;
@@ -125,9 +86,10 @@ class ShiftingDownscaler {
 
         let r_core = Math.min(1.0, b_target[nn_b]/nn_b_avail);
         let suit_frac = Math.min(1.0, w_shift[idx]/avail[idx]);
-        let shelf_val = Math.min(avail[idx], avail[idx]*r_core*Math.exp(-dist/scale_len)*suit_frac);
+        let decay_w = (dist <= 3.0) ? Math.exp(-dist/scale_len) : Math.exp(-dist/scale_len)*(1.0 - dist/max_dist_px);
+        let shelf_val = Math.min(avail[idx], avail[idx]*r_core*decay_w*suit_frac);
 
-        if (shelf_val > out_grid[idx])
+        if (shelf_val >= 1e-4 && shelf_val > out_grid[idx])
           out_grid[idx] = shelf_val;
       }
     }
@@ -145,7 +107,7 @@ class ShiftingDownscaler {
    * @param {Array<Object>} arg4_sids_meta
    * @param {number} arg5_year
    */
-  static applySidsSwiddenReconstruction (arg0_out_grid, arg1_avail, arg2_w_shift, arg3_pixel_sids_idx, arg4_sids_meta, arg5_year) {
+  static applySidsSwiddenReconstruction (arg0_out_grid, arg1_avail, arg2_w_shift, arg3_pixel_sids_idx, arg4_sids_meta, arg5_year, arg6_options) {
     //Convert from parameters
     let out_grid = arg0_out_grid;
     let avail = arg1_avail;
@@ -153,8 +115,12 @@ class ShiftingDownscaler {
     let pixel_sids_idx = arg3_pixel_sids_idx;
     let sids_meta = arg4_sids_meta;
     let year = arg5_year;
+    let options = arg6_options ? arg6_options : {};
 
     //Declare local instance variables
+    let ext_iso = options.ext_iso || null;
+    let ghsl25 = options.ghsl_pop_2025 || null;
+    let has_inhab = new Uint8Array(sids_meta.length);
     let n_reg = sids_meta.length;
     let reg_avail = new Float64Array(n_reg);
     let reg_cur = new Float64Array(n_reg);
@@ -164,12 +130,25 @@ class ShiftingDownscaler {
       let s_idx = pixel_sids_idx[i];
       if (s_idx < 0) continue;
       let meta = sids_meta[s_idx];
-      if (!meta || !meta.shifting_cultivation_present) continue;
+      if (!meta) continue;
 
       if (year < meta.settlement_year) {
         out_grid[i] = 0.0;
         continue;
       }
+      if (ext_iso && ext_iso[i] !== meta.iso_num) continue;
+      if (!meta.shifting_cultivation_present) continue;
+
+      if (ghsl25 && ghsl25[i] >= 1.0 && avail[i] > 0.0) has_inhab[s_idx] = 1;
+    }
+
+    for (let i = 0; i < TOTAL_PX; i++) {
+      let s_idx = pixel_sids_idx[i];
+      if (s_idx < 0) continue;
+      let meta = sids_meta[s_idx];
+      if (!meta || !meta.shifting_cultivation_present || year < meta.settlement_year) continue;
+      if (ext_iso && ext_iso[i] !== meta.iso_num) continue;
+      if (has_inhab[s_idx] === 1 && ghsl25 && ghsl25[i] < 1.0) continue;
 
       reg_avail[s_idx] += avail[i];
       reg_cur[s_idx] += out_grid[i];
@@ -195,121 +174,13 @@ class ShiftingDownscaler {
 
       for (let i = 0; i < TOTAL_PX; i++) {
         if (pixel_sids_idx[i] !== r || w_shift[i] <= 0.0) continue;
+        if (ext_iso && ext_iso[i] !== meta.iso_num) continue;
+        if (has_inhab[r] === 1 && ghsl25 && ghsl25[i] < 1.0) continue;
         let room = avail[i] - out_grid[i];
         if (room > 0.0)
           out_grid[i] += Math.min(room, w_shift[i]*scale);
       }
     }
-  }
-
-  /**
-   * Applies 2 passes of Tobler pycnophylactic smoothing on the 180x360 1-degree intensity grid,
-   * clamping each block's drift strictly to <= +-3% of its target so 1-degree overlap stays >= 97%,
-   * and preserving global target mass.
-   *
-   * @param {Float32Array} arg0_b_target
-   * @param {Float32Array} arg1_b_avail
-   * @param {Float32Array} arg2_b_w
-   *
-   * @returns {Float32Array}
-   */
-  static applyToblerBlockSmoothing (arg0_b_target, arg1_b_avail, arg2_b_w) {
-    //Convert from parameters
-    let b_target = arg0_b_target;
-    let b_avail = arg1_b_avail;
-    let b_w = arg2_b_w;
-
-    //Declare local instance variables
-    let b_cur = new Float32Array(b_target);
-    let b_next = new Float32Array(TOTAL_BLOCKS);
-    let r_cur = new Float32Array(TOTAL_BLOCKS);
-    let target_global = 0.0;
-
-    for (let b = 0; b < TOTAL_BLOCKS; b++)
-      target_global += b_target[b];
-
-    if (target_global <= 0.0) {
-      //Return statement
-      return b_cur;
-    }
-
-    for (let pass = 0; pass < 2; pass++) {
-      for (let b = 0; b < TOTAL_BLOCKS; b++)
-        r_cur[b] = (b_avail[b] > 0.0) ? (b_cur[b]/b_avail[b]) : 0.0;
-
-      for (let by = 0; by < BLOCK_H; by++) {
-        let b_row = by*BLOCK_W;
-
-        for (let bx = 0; bx < BLOCK_W; bx++) {
-          let b = b_row + bx;
-          let tgt = b_target[b];
-
-          if (tgt <= 0.0 || b_avail[b] <= 0.0 || b_w[b] <= 0.0) {
-            b_next[b] = 0.0;
-            continue;
-          }
-
-          let bx_l = (bx === 0) ? (BLOCK_W - 1) : (bx - 1);
-          let bx_r = (bx === BLOCK_W - 1) ? 0 : (bx + 1);
-          let nbr_rw = 0.0;
-          let nbr_w = 0.0;
-          let nbr_xs = [bx_l, bx_r, bx, bx];
-          let nbr_ys = [by, by, by - 1, by + 1];
-
-          for (let k = 0; k < 4; k++) {
-            let ny = nbr_ys[k];
-            if (ny < 0 || ny >= BLOCK_H) continue;
-            let nb = ny*BLOCK_W + nbr_xs[k];
-            if (b_avail[nb] <= 0.0) continue;
-
-            nbr_w += b_avail[nb];
-            nbr_rw += r_cur[nb]*b_avail[nb];
-          }
-
-          let r_smooth = (nbr_w > 0.0) ? (0.72*r_cur[b] + 0.28*(nbr_rw/nbr_w)) : r_cur[b];
-          let lo = tgt*0.97;
-          let hi = Math.min(b_avail[b], tgt*1.03);
-
-          b_next[b] = Math.min(hi, Math.max(lo, r_smooth*b_avail[b]));
-        }
-      }
-
-      for (let b = 0; b < TOTAL_BLOCKS; b++)
-        b_cur[b] = b_next[b];
-    }
-
-    let smooth_global = 0.0;
-    for (let b = 0; b < TOTAL_BLOCKS; b++)
-      smooth_global += b_cur[b];
-
-    let diff = target_global - smooth_global;
-    if (Math.abs(diff) > 1e-4) {
-      let room_total = 0.0;
-      for (let b = 0; b < TOTAL_BLOCKS; b++) {
-        let tgt = b_target[b];
-        if (tgt <= 0.0 || b_w[b] <= 0.0) continue;
-        let cap_b = (diff > 0.0)
-          ? Math.max(0.0, Math.min(b_avail[b], tgt*1.03) - b_cur[b])
-          : Math.max(0.0, b_cur[b] - tgt*0.97);
-        room_total += cap_b;
-      }
-
-      if (room_total > 1e-6) {
-        let adj_frac = Math.min(1.0, Math.abs(diff)/room_total);
-        for (let b = 0; b < TOTAL_BLOCKS; b++) {
-          let tgt = b_target[b];
-          if (tgt <= 0.0 || b_w[b] <= 0.0) continue;
-          if (diff > 0.0) {
-            b_cur[b] += Math.max(0.0, Math.min(b_avail[b], tgt*1.03) - b_cur[b])*adj_frac;
-          } else {
-            b_cur[b] -= Math.max(0.0, b_cur[b] - tgt*0.97)*adj_frac;
-          }
-        }
-      }
-    }
-
-    //Return statement
-    return b_cur;
   }
 
   /**
@@ -503,6 +374,7 @@ class ShiftingDownscaler {
       let rec = by_name[arg0_reg.name] || {};
       return {
         est_2025_crop_km2: Number(rec.estimated_2025_cropland_km2 || 0.0),
+        iso_num: Number(arg0_reg.iso_num),
         name: arg0_reg.name,
         settlement_year: Number((rec.settlement_year !== undefined) ? rec.settlement_year : arg0_reg.settlement_year),
         shifting_cultivation_present: Boolean(rec.shifting_cultivation_present),
@@ -695,7 +567,7 @@ class ShiftingDownscaler {
           else if (nx >= BLOCK_W) nx -= BLOCK_W;
 
           let nb = nrow + nx;
-          if (b_w[nb] <= 0.0) continue;
+          if (b_hyde[nb] <= 0.0 || b_w[nb] <= 0.0) continue;
           let sp = Math.max(0.0, b_avail[nb] - b_target[nb]);
           if (sp > 0.0) {
             spare_sum += sp;
@@ -716,92 +588,120 @@ class ShiftingDownscaler {
   }
 
   /**
-   * Distributes each 1-degree block mass across its 12x12 5-arcminute pixels proportionally to W_shift,
-   * running up to 5 iterative proportional fitting (IPF) cap passes so 0 <= out <= avail everywhere.
+   * Performs true Tobler (1979) 1-degree-conservative 5-arcminute pycnophylactic downscaling:
+   * initialises pixel allocations proportional to local suitability w_shift inside active blocks,
+   * iterates 4-neighbour Laplacian smoothing strictly within active (b_target > 0) blocks with
+   * Neumann zero-flux walls against empty 1-deg blocks, and enforces exact per-block budgets.
    *
-   * @param {Float32Array} arg0_b_smooth
-   * @param {Float32Array} arg1_avail
-   * @param {Float32Array} arg2_w_shift
-   * @param {Float32Array} arg3_out_grid
-   * @param {boolean} [arg4_use_current_weights=false]
+   * @param {Float32Array} arg0_b_target
+   * @param {Float32Array} arg1_b_w
+   * @param {Float32Array} arg2_avail
+   * @param {Float32Array} arg3_w_shift
+   * @param {Float32Array} arg4_out_grid
+   * @param {number} [arg5_iters=8]
    */
-  static distributeBlockIpf (arg0_b_smooth, arg1_avail, arg2_w_shift, arg3_out_grid, arg4_use_current_weights) {
+  static downscalePycnophylactic5m (arg0_b_target, arg1_b_w, arg2_avail, arg3_w_shift, arg4_out_grid, arg5_iters) {
     //Convert from parameters
-    let b_smooth = arg0_b_smooth;
-    let avail = arg1_avail;
-    let w_shift = arg2_w_shift;
-    let out_grid = arg3_out_grid;
-    let use_cur = Boolean(arg4_use_current_weights);
+    let b_target = arg0_b_target;
+    let b_w = arg1_b_w;
+    let avail = arg2_avail;
+    let w_shift = arg3_w_shift;
+    let out_grid = arg4_out_grid;
+    let iters = (arg5_iters !== undefined) ? arg5_iters : 8;
 
     //Declare local instance variables
-    let px_idx = new Int32Array(144);
-    let px_w = new Float64Array(144);
+    let active_mask = new Uint8Array(TOTAL_PX);
+    let b_cur = new Float64Array(TOTAL_BLOCKS);
+    let b_head = new Float64Array(TOTAL_BLOCKS);
+    let has_any = false;
+    let rate = new Float32Array(TOTAL_PX);
+    let rate_next = new Float32Array(TOTAL_PX);
 
-    for (let by = 0; by < BLOCK_H; by++) {
-      let b_row = by*BLOCK_W;
-      let y0 = by*BLOCK_PX;
+    for (let y = 0; y < GRID_H; y++) {
+      let b_row = ((y/BLOCK_PX) | 0)*BLOCK_W;
+      let row_off = y*GRID_W;
 
-      for (let bx = 0; bx < BLOCK_W; bx++) {
-        let target = b_smooth[b_row + bx];
-        let x0 = bx*BLOCK_PX;
+      for (let x = 0; x < GRID_W; x++) {
+        let i = row_off + x;
+        let b = b_row + ((x/BLOCK_PX) | 0);
+        let bt = b_target[b];
+        let bw = b_w[b];
 
-        if (target <= 0.0) {
-          for (let dy = 0; dy < BLOCK_PX; dy++) {
-            let row_off = (y0 + dy)*GRID_W + x0;
-            for (let dx = 0; dx < BLOCK_PX; dx++)
-              out_grid[row_off + dx] = 0.0;
+        if (bt > 0.0 && bw > 0.0 && avail[i] > 0.0 && w_shift[i] > 0.0) {
+          active_mask[i] = 1;
+          out_grid[i] = Math.min(avail[i], bt*(w_shift[i]/bw));
+          has_any = true;
+        } else {
+          out_grid[i] = 0.0;
+        }
+      }
+    }
+
+    if (!has_any) return;
+
+    for (let it = 0; it < iters; it++) {
+      for (let i = 0; i < TOTAL_PX; i++)
+        rate[i] = (active_mask[i] === 1 && out_grid[i] > 0.0) ? (out_grid[i]/w_shift[i]) : 0.0;
+
+      for (let y = 0; y < GRID_H; y++) {
+        let row_off = y*GRID_W;
+        for (let x = 0; x < GRID_W; x++) {
+          let i = row_off + x;
+          if (active_mask[i] === 0) continue;
+
+          let acc_n = 4.0*rate[i];
+          let acc_d = 4.0;
+          let xl = (x === 0) ? (GRID_W - 1) : (x - 1);
+          let xr = (x === GRID_W - 1) ? 0 : (x + 1);
+          let jl = row_off + xl;
+          let jr = row_off + xr;
+
+          if (active_mask[jl] === 1) { acc_n += rate[jl]; acc_d += 1.0; }
+          if (active_mask[jr] === 1) { acc_n += rate[jr]; acc_d += 1.0; }
+          if (y > 0 && active_mask[i - GRID_W] === 1) { acc_n += rate[i - GRID_W]; acc_d += 1.0; }
+          if (y + 1 < GRID_H && active_mask[i + GRID_W] === 1) { acc_n += rate[i + GRID_W]; acc_d += 1.0; }
+
+          rate_next[i] = acc_n/acc_d;
+        }
+      }
+
+      for (let i = 0; i < TOTAL_PX; i++) {
+        if (active_mask[i] === 1)
+          out_grid[i] = Math.min(avail[i], Math.max(0.0, rate_next[i]*w_shift[i]));
+      }
+
+      for (let c_pass = 0; c_pass < 2; c_pass++) {
+        b_cur.fill(0.0);
+        b_head.fill(0.0);
+
+        for (let y = 0; y < GRID_H; y++) {
+          let b_row = ((y/BLOCK_PX) | 0)*BLOCK_W;
+          let row_off = y*GRID_W;
+
+          for (let x = 0; x < GRID_W; x++) {
+            let i = row_off + x;
+            if (active_mask[i] === 0 || out_grid[i] <= 0.0) continue;
+            let b = b_row + ((x/BLOCK_PX) | 0);
+            b_cur[b] += out_grid[i];
+            if (c_pass === 0 || out_grid[i] < avail[i] - 1e-7) b_head[b] += out_grid[i];
           }
-          continue;
         }
 
-        let k = 0;
-        for (let dy = 0; dy < BLOCK_PX; dy++) {
-          let row_off = (y0 + dy)*GRID_W + x0;
-          for (let dx = 0; dx < BLOCK_PX; dx++) {
-            let idx = row_off + dx;
-            let base_w = use_cur ? (0.70*out_grid[idx] + 0.30*w_shift[idx]) : w_shift[idx];
-            px_idx[k] = idx;
-            px_w[k] = (avail[idx] > 0.0 && base_w > 0.0) ? base_w : 0.0;
-            out_grid[idx] = 0.0;
-            k++;
+        for (let y = 0; y < GRID_H; y++) {
+          let b_row = ((y/BLOCK_PX) | 0)*BLOCK_W;
+          let row_off = y*GRID_W;
+
+          for (let x = 0; x < GRID_W; x++) {
+            let i = row_off + x;
+            if (active_mask[i] === 0 || out_grid[i] <= 0.0) continue;
+            if (c_pass > 0 && out_grid[i] >= avail[i] - 1e-7) continue;
+            let b = b_row + ((x/BLOCK_PX) | 0);
+            if (b_head[b] <= 1e-9) continue;
+            let diff = b_target[b] - b_cur[b];
+            if (Math.abs(diff) <= 1e-6) continue;
+            let mult = Math.max(0.0, 1.0 + diff/b_head[b]);
+            out_grid[i] = Math.min(avail[i], Math.max(0.0, out_grid[i]*mult));
           }
-        }
-
-        let rem_target = target;
-        for (let iter = 0; iter < 5; iter++) {
-          if (rem_target <= 1e-8) break;
-
-          let sum_w = 0.0;
-          for (let p = 0; p < 144; p++) {
-            if (px_w[p] > 0.0 && out_grid[px_idx[p]] < avail[px_idx[p]])
-              sum_w += px_w[p];
-          }
-          if (sum_w <= 1e-12) break;
-
-          let new_rem = 0.0;
-          let scale = rem_target/sum_w;
-
-          for (let p = 0; p < 144; p++) {
-            let w = px_w[p];
-            if (w <= 0.0) continue;
-            let idx = px_idx[p];
-            let add = w*scale;
-            let room = avail[idx] - out_grid[idx];
-
-            if (add >= room) {
-              out_grid[idx] = avail[idx];
-              new_rem += (add - room);
-              px_w[p] = 0.0;
-            } else {
-              out_grid[idx] += add;
-            }
-          }
-          rem_target = new_rem;
-        }
-
-        for (let p = 0; p < 144; p++) {
-          let idx = px_idx[p];
-          out_grid[idx] = Math.min(avail[idx], Math.max(0.0, out_grid[idx]));
         }
       }
     }

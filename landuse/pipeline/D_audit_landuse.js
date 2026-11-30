@@ -2,6 +2,7 @@
 
 let fs = require("node:fs");
 let path = require("node:path");
+let { isMainThread, parentPort, Worker, workerData } = require("node:worker_threads");
 
 let D_AuditHelpers = require("./D_audit_helpers");
 let GeoGridUtils = require("../../core/GeoGridUtils");
@@ -99,6 +100,18 @@ class D_AuditLanduse {
     else
       findings.push(...sids_res.findings);
 
+    let hab_res = await D_AuditHelpers.checkHabitationAndFidelityVsHyde(ind_cfg, nc, ctx);
+    if (hab_res.ok)
+      checks_passed.push("habitation_and_fidelity_vs_hyde");
+    else
+      findings.push(...hab_res.findings);
+
+    let opt_res = D_AuditHelpers.checkOpticalDiffMetrics(ind_cfg, ctx);
+    if (opt_res.ok)
+      checks_passed.push("optical_diff_audit");
+    else
+      findings.push(...opt_res.findings);
+
     nc.close();
 
     let passed = (findings.length === 0);
@@ -113,7 +126,9 @@ class D_AuditLanduse {
       passed: passed,
       summary: {
         cross_indicator_identities: ident_res.results,
+        habitation_and_fidelity: hab_res.by_year,
         marginal_coast: coast_res.summary,
+        optical_diff: opt_res.metrics ? opt_res.metrics.summary : null,
         overlap_similarity: ov_res.summary,
         physical_invariants: phys_res.summary,
         sids_and_2026: sids_res.summary,
@@ -426,25 +441,51 @@ class D_AuditLanduse {
 
       if (ind_cfg.id === "shifting") {
         let m = D_AuditHelpers.computeShiftingBlockAndDownscaleMetrics(hol_slice, hyde_slice, la_slice, ctx.hyde_maxln);
+        let m3 = D_AuditHelpers.computeBlockOverlapMetrics(hol_slice, hyde_slice, la_slice, ctx.hyde_maxln, 36);
+        let lm = D_AuditHelpers.computeLandmassAndCountrySimilarity(hol_slice, hyde_slice, la_slice, ctx.hyde_maxln, ctx.hyde_iso);
+        m.macro3_l1_similarity_pct = Number(m3.l1_similarity_pct.toFixed(3));
+        m.landmass_l1_similarity_pct = Number(lm.landmass_l1_similarity_pct.toFixed(3));
         by_year[String(yr)] = m;
-        if (m.populated_blocks > 0 && (m.block_sum_hol_km2 + m.block_sum_hyde_km2) > 0.0) {
-          if (m.block_l1_similarity_pct < min_sim) {
-            min_sim = m.block_l1_similarity_pct;
+        if (m.populated_blocks > 0 && m.block_sum_hyde_km2 >= 50.0) {
+          let sim_eff = m.block_l1_similarity_pct;
+          if (sim_eff < min_sim) {
+            min_sim = sim_eff;
             worst_year = yr;
           }
+          let min_iou_005 = ctx.cfg.audit.min_coverage_iou_005_pct || 95.0;
+          if (m.block_coverage_iou_pct < min_iou_005)
+            findings.push(`Shifting 1-deg block IoU at ${yr}: ${m.block_coverage_iou_pct.toFixed(2)}% < ${min_iou_005}%`);
+          if (m.block_spillover_pct > 2.0)
+            findings.push(`Shifting 1-deg block spillover at ${yr}: ${m.block_spillover_pct.toFixed(2)}% > 2.0%`);
           if (yr >= 1950 && m.mean_within_block_std <= 0.0)
             findings.push(`Shifting 5-arcminute downscaling failure at ${yr}: mean_within_block_std=${m.mean_within_block_std}`);
-          if (yr >= 1950 && m.seam_reduction_pct <= 0.0)
-            findings.push(`Shifting 1-degree seam reduction failure at ${yr}: seam_reduction_pct=${m.seam_reduction_pct.toFixed(2)}%`);
+          if (yr >= 1950 && m.seam_reduction_pct < 20.0)
+            findings.push(`Shifting 1-degree seam reduction failure at ${yr}: seam_reduction_pct=${m.seam_reduction_pct.toFixed(2)}% < 20.0%`);
         }
       } else {
         let m = D_AuditHelpers.computeOverlapMetrics(hol_slice, hyde_slice, la_slice, ctx.hyde_maxln);
+        let lm = D_AuditHelpers.computeLandmassAndCountrySimilarity(hol_slice, hyde_slice, la_slice, ctx.hyde_maxln, ctx.hyde_iso);
+        let min_iou_001 = ctx.cfg.audit.min_coverage_iou_001_pct || 90.0;
+        let min_iou_005 = ctx.cfg.audit.min_coverage_iou_005_pct || 95.0;
+        let min_r = ctx.cfg.audit.min_pearson_r || 0.97;
+        m.landmass_l1_similarity_pct = Number(lm.landmass_l1_similarity_pct.toFixed(3));
+        m.country_l1_similarity_pct = Number(lm.country_l1_similarity_pct.toFixed(3));
         by_year[String(yr)] = m;
-        if (m.n_overlap > 0 && (m.sum_hol_overlap_km2 + m.sum_hyde_overlap_km2) > 0.0) {
-          if (m.l1_similarity_pct < min_sim) {
-            min_sim = m.l1_similarity_pct;
+
+        if (m.n_overlap > 0 && m.sum_hyde_overlap_km2 >= 50.0) {
+          let sim_eff = m.l1_similarity_pct;
+          if (sim_eff < min_sim) {
+            min_sim = sim_eff;
             worst_year = yr;
           }
+          if (m.n_gt005 >= 100) {
+            if (m.coverage_iou_005_pct < min_iou_005)
+              findings.push(`Core coverage IoU(0.05 km2) at ${yr}: ${m.coverage_iou_005_pct.toFixed(2)}% < ${min_iou_005}%`);
+          } else if (m.coverage_iou_001_pct < min_iou_001) {
+            findings.push(`Core coverage IoU(0.01 km2) at ${yr}: ${m.coverage_iou_001_pct.toFixed(2)}% < ${min_iou_001}%`);
+          }
+          if (m.pearson_r < min_r)
+            findings.push(`Core Pearson r at ${yr}: ${m.pearson_r.toFixed(4)} < ${min_r}`);
         }
       }
     }
@@ -711,6 +752,44 @@ class D_AuditLanduse {
       return;
     }
 
+    if (parsed.targets.length > 1) {
+      ctx.nc_la.close();
+      let n_workers = Math.min(6, parsed.targets.length);
+      let buckets = Array.from({ length: n_workers }, () => []);
+      for (let i = 0; i < parsed.targets.length; i++)
+        buckets[i % n_workers].push(parsed.targets[i].id);
+
+      let results = [];
+      await Promise.all(buckets.map((arg0_ids) => new Promise((resolve, reject) => {
+        let w = new Worker(__filename, {
+          workerData: { mark_visual_verified: parsed.mark_visual_verified, target_ids: arg0_ids },
+        });
+        w.on("message", (arg0_msg) => {
+          if (arg0_msg.type === "done") results.push(...arg0_msg.reports);
+          else if (arg0_msg.type === "error") reject(new Error(arg0_msg.err));
+        });
+        w.on("error", reject);
+        w.on("exit", (arg0_c) => { if (arg0_c === 0) resolve(); else reject(new Error(`Audit worker exited ${arg0_c}`)); });
+      })));
+
+      let order_map = new Map(parsed.targets.map((arg0_t, arg1_idx) => [arg0_t.id, arg1_idx]));
+      results.sort((arg0_a, arg1_b) => order_map.get(arg0_a.indicator) - order_map.get(arg1_b.indicator));
+
+      for (let i = 0; i < results.length; i++) {
+        let res = results[i];
+        console.log(
+          `[D_audit]   ${res.indicator}: passed=${res.passed} | min_overlap=${res.min_overlap_similarity_pct}% | coast_ratio=${res.marginal_coast_ratio} | max_jump=${res.max_boundary_jump} | findings=${res.findings.length}`
+        );
+        if (!res.passed) {
+          any_failed = true;
+          for (let k = 0; k < res.findings.length; k++)
+            console.log(`[D_audit]     FINDING: ${res.findings[k]}`);
+        }
+      }
+      if (any_failed) process.exitCode = 1;
+      return;
+    }
+
     for (let i = 0; i < parsed.targets.length; i++) {
       let ind = parsed.targets[i];
       console.log(`[D_audit] Auditing '${ind.id}' ...`);
@@ -728,9 +807,40 @@ class D_AuditLanduse {
     ctx.nc_la.close();
     if (any_failed) process.exitCode = 1;
   }
+
+  /**
+   * Worker thread entrypoint for parallel `--all` auditing across 6 threads.
+   *
+   * @returns {Promise<void>}
+   */
+  static async runWorker () {
+    //Declare local instance variables
+    let base_dir = path.resolve(__dirname, "..", "..");
+    let ctx = await D_AuditHelpers.loadAuditContext(base_dir);
+    let ids = workerData.target_ids || [];
+    let mark_vis = Boolean(workerData.mark_visual_verified);
+    let reports = [];
+
+    try {
+      for (let i = 0; i < ids.length; i++) {
+        let ind = ctx.cfg.indicators.find((arg0_x) => arg0_x.id === ids[i]);
+        if (!ind) continue;
+        let res = await this.auditIndicator(ind, ctx, { mark_visual_verified: mark_vis });
+        reports.push(res);
+      }
+      parentPort.postMessage({ reports: reports, type: "done" });
+    } finally {
+      ctx.nc_la.close();
+    }
+  }
 }
 
-if (require.main === module) {
+if (!isMainThread) {
+  D_AuditLanduse.runWorker().catch((arg0_err) => {
+    parentPort.postMessage({ err: (arg0_err && arg0_err.stack) ? arg0_err.stack : String(arg0_err), type: "error" });
+    process.exit(1);
+  });
+} else if (require.main === module) {
   D_AuditLanduse.run().catch((arg0_err) => {
     console.error("[D_audit] Fatal error:", arg0_err);
     process.exit(1);

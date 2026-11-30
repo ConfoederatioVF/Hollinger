@@ -96,6 +96,7 @@ class C1_TransformUopp {
       if (w_sum > 0.0) {
         for (let x = 0; x < cands.length; x++) {
           let j = cands[x][0];
+          if (ctx.hyde_maxln && ctx.hyde_maxln[j] > 0.0 && out[j] <= 0.05) continue;
           let add = Math.min(cands[x][2], exc*(cands[x][1]/w_sum));
           out[j] += add;
         }
@@ -359,6 +360,7 @@ class C1_TransformUopp {
         let dist = core_dist[i];
 
         if (dist <= 3.0) {
+          if (lat <= -60.0) continue;
           let d_core = LanduseHarmoniser.computeLocalCoreIntensity(hyde_slice, hyde_maxln, r, c, core_nn[i], width, height, la);
           let taper = (dist <= 1.5) ? 1.0 : 0.72;
           let uopp_idw = d_core*la_i*taper;
@@ -366,15 +368,18 @@ class C1_TransformUopp {
           if (year >= 1975) {
             let gp = ghsl_w0*ghsl_pop0[i] + ghsl_w1*ghsl_pop1[i];
             let gu = ghsl_w0*ghsl_urb0[i] + ghsl_w1*ghsl_urb1[i];
-            if (year === 2026) {
-              let m_rec = mult_by_iso[iso];
-              let mult = (m_rec && m_rec.uopp && Number.isFinite(m_rec.uopp.mult_2025_2026)) ? m_rec.uopp.mult_2025_2026 : 1.0;
-              gp *= mult;
+            let uopp_ghsl = 0.0;
+            if (gp >= 25.0 || gu > 0) {
+              if (year === 2026) {
+                let m_rec = mult_by_iso[iso];
+                let mult = (m_rec && m_rec.uopp && Number.isFinite(m_rec.uopp.mult_2025_2026)) ? m_rec.uopp.mult_2025_2026 : 1.0;
+                gp *= mult;
+              }
+              let dens = Math.max(800.0, (dens_by_iso[iso] || 5330.9)*rho_ratio);
+              let pop_dens_loc = gp/la_i;
+              let urb_bonus = (pop_dens_loc >= 250.0) ? 0.15*la_i*gu : 0.0;
+              uopp_ghsl = (pop_dens_loc >= 50.0) ? Math.min(0.60*la_i, gp/dens + urb_bonus) : Math.min(0.15*la_i, gp/dens);
             }
-            let dens = Math.max(800.0, (dens_by_iso[iso] || 5330.9)*rho_ratio);
-            let pop_dens_loc = gp/la_i;
-            let urb_bonus = (pop_dens_loc >= 250.0) ? 0.15*la_i*gu : 0.0;
-            let uopp_ghsl = (pop_dens_loc >= 50.0) ? Math.min(0.60*la_i, gp/dens + urb_bonus) : Math.min(0.15*la_i, gp/dens);
             out[i] = Math.min(la_i, (1.0 - w_ghsl_marg)*uopp_idw + w_ghsl_marg*uopp_ghsl);
           } else {
             out[i] = Math.min(la_i, uopp_idw);
@@ -385,12 +390,15 @@ class C1_TransformUopp {
         if (s_idx >= 0 && iso === sids_regions[s_idx].iso_num) continue;
 
         if (la2025[i] <= 0.0) {
-          let nn_i = core_nn[i];
-          let nn_m = hyde_maxln[nn_i];
-          let d_nn = (nn_m > 0.0) ? Math.min(1.0, Math.max(0.0, hyde_slice[nn_i]/nn_m)) : 0.0;
-          if ((year >= -3000 || d_nn > 0.0) && d_nn > 0.0) {
-            let suit = LanduseHarmoniser.computeClimateSuitability(Math.trunc(hlz[i]), Math.trunc(kg[i]), "crop");
-            out[i] = Math.min(la_i, d_nn*Math.exp(-(dist - 3.0)/8.0)*suit*la_i);
+          if (lat > -60.0 && lat < 70.0 && dist < 18.0) {
+            let nn_i = core_nn[i];
+            let nn_m = hyde_maxln[nn_i];
+            let d_nn = (nn_m > 0.0) ? Math.min(1.0, Math.max(0.0, hyde_slice[nn_i]/nn_m)) : 0.0;
+            if (d_nn > 0.0) {
+              let suit = LanduseHarmoniser.computeClimateSuitability(Math.trunc(hlz[i]), Math.trunc(kg[i]), "crop");
+              let taper_p = Math.exp(-(dist - 3.0)/6.0)*(1.0 - (dist - 3.0)/15.0);
+              out[i] = Math.min(la_i, d_nn*taper_p*suit*la_i);
+            }
           }
         } else if (lat > -60.0 && iso !== 0) {
           let base_dens = dens_by_iso[iso] || 5330.9;
@@ -399,7 +407,7 @@ class C1_TransformUopp {
           if (year >= 1975) {
             let gp = ghsl_w0*ghsl_pop0[i] + ghsl_w1*ghsl_pop1[i];
             let gu = ghsl_w0*ghsl_urb0[i] + ghsl_w1*ghsl_urb1[i];
-            if (gp > 0.0 || gu > 0.0) {
+            if ((gp >= 25.0 || gu > 0) && (gp/la_i >= 5.0 || gu > 0)) {
               let pop_dens_loc = gp/la_i;
               let urb_bonus = (pop_dens_loc >= 250.0) ? 0.15*la_i*gu : 0.0;
               let val = (pop_dens_loc >= 50.0) ? Math.min(0.60*la_i, gp/dens + urb_bonus) : Math.min(0.15*la_i, gp/dens);
@@ -410,7 +418,7 @@ class C1_TransformUopp {
               }
               out[i] = Math.min(la_i, val);
             }
-          } else if (year >= -5000 && (ghsl_pop_1975[i] > 0.0 || ghsl_urb_1975[i] > 0.0)) {
+          } else if (year >= -5000 && lat < 70.0 && (ghsl_epochs[2025].pop[i] >= 10.0 || ghsl_epochs[2025].urb[i] > 0) && (ghsl_pop_1975[i] >= 25.0 || ghsl_urb_1975[i] > 0) && (ghsl_pop_1975[i]/la_i >= 5.0 || ghsl_urb_1975[i] > 0)) {
             let dens_75 = Math.max(800.0, base_dens*rho_75);
             let pop_dens_75 = ghsl_pop_1975[i]/la_i;
             let urb_bonus_75 = (pop_dens_75 >= 250.0) ? 0.15*la_i*ghsl_urb_1975[i] : 0.0;
@@ -455,25 +463,19 @@ class C1_TransformUopp {
       if (target <= 0.0) continue;
 
       this.distributeSidsWaterfill({
-        ghsl_pop0: ghsl_pop0,
-        ghsl_pop1: ghsl_pop1,
-        ghsl_urb0: ghsl_urb0,
-        ghsl_urb1: ghsl_urb1,
-        ghsl_w0: ghsl_w0,
-        ghsl_w1: ghsl_w1,
-        la: la,
-        out: out,
-        px_list: px_list,
-        target: target,
-        year: year,
+        allow_uniform_fallback: !(st.sids_has_inhabited && st.sids_has_inhabited[s] === 1),
+        ghsl_pop0: ghsl_pop0, ghsl_pop1: ghsl_pop1, ghsl_pop_2025: ghsl_epochs[2025].pop,
+        ghsl_urb0: ghsl_urb0, ghsl_urb1: ghsl_urb1, ghsl_urb_2025: ghsl_epochs[2025].urb,
+        ghsl_w0: ghsl_w0, ghsl_w1: ghsl_w1, la: la, out: out, px_list: px_list,
+        target: target, year: year,
       });
     }
 
-    //Pass 4: Strict physical invariant clamp 0 <= uopp <= max(0, land_area)
+    //Pass 4: Strict physical invariant clamp 0 <= uopp <= max(0, land_area) and strip non-core float dust
     for (let i = 0; i < total_px; i++) {
       let la_i = la[i];
       let v = out[i];
-      if (la_i <= 0.0 || !Number.isFinite(v) || v <= 0.0) out[i] = 0.0;
+      if (la_i <= 0.0 || !Number.isFinite(v) || v <= 0.0 || (hyde_maxln[i] <= 0.0 && v < 1e-5)) out[i] = 0.0;
       else if (v > la_i) out[i] = la_i;
     }
 
@@ -504,8 +506,10 @@ class C1_TransformUopp {
     //Declare local instance variables
     let gp0 = ctx.ghsl_pop0;
     let gp1 = ctx.ghsl_pop1;
+    let gp25_arr = ctx.ghsl_pop_2025;
     let gu0 = ctx.ghsl_urb0;
     let gu1 = ctx.ghsl_urb1;
+    let gu25_arr = ctx.ghsl_urb_2025;
     let la = ctx.la;
     let n = ctx.px_list.length;
     let out = ctx.out;
@@ -523,13 +527,23 @@ class C1_TransformUopp {
         if (la[p] <= 0.0) continue;
         let gp = Math.max(0.0, w0*gp0[p] + w1*gp1[p]);
         let gu = w0*gu0[p] + w1*gu1[p];
-        let w = (gu > 0.0 ? 50000.0*gu : 0.0) + gp;
+        let w = (gu > 0.0 ? 50000.0*gu : 0.0) + (gp >= 1.0 ? gp : 0.0);
+        weights[k] = w;
+        w_sum += w;
+      }
+    } else if (gp25_arr && gu25_arr) {
+      for (let k = 0; k < n; k++) {
+        let p = px_list[k];
+        if (la[p] <= 0.0) continue;
+        let gp25 = gp25_arr[p];
+        let gu25 = gu25_arr[p];
+        let w = (gu25 > 0.0 ? 50000.0*gu25 : 0.0) + (gp25 >= 1.0 ? gp25 : 0.0);
         weights[k] = w;
         w_sum += w;
       }
     }
 
-    if (w_sum <= 0.0) {
+    if (w_sum <= 0.0 && ctx.allow_uniform_fallback) {
       for (let k = 0; k < n; k++) {
         let p = px_list[k];
         if (la[p] > 0.0) weights[k] = la[p];
@@ -720,18 +734,10 @@ class C1_TransformUopp {
 
     //Return statement
     return {
-      core_dist_sab: toShared(core_dist_raw),
-      core_nn_sab: toShared(core_nn_raw),
-      ext_iso_raw: ext_iso_raw,
-      ext_iso_sab: toShared(ext_iso_raw),
-      ghsl_sabs: ghsl_sabs,
-      hyde_maxln_raw: hyde_maxln_raw,
-      hyde_maxln_sab: toShared(hyde_maxln_raw),
-      la2025_raw: la2025_raw,
-      la2025_sab: toShared(la2025_raw),
-      pixel_sids_raw: sids_map.pixel_sids_idx,
-      pixel_sids_sab: toShared(sids_map.pixel_sids_idx),
-      sids_regions: sids_map.regions,
+      core_dist_sab: toShared(core_dist_raw), core_nn_sab: toShared(core_nn_raw), ext_iso_raw: ext_iso_raw,
+      ext_iso_sab: toShared(ext_iso_raw), ghsl_sabs: ghsl_sabs, hyde_maxln_raw: hyde_maxln_raw,
+      hyde_maxln_sab: toShared(hyde_maxln_raw), la2025_raw: la2025_raw, la2025_sab: toShared(la2025_raw),
+      pixel_sids_raw: sids_map.pixel_sids_idx, pixel_sids_sab: toShared(sids_map.pixel_sids_idx), sids_regions: sids_map.regions,
     };
   }
 
@@ -783,6 +789,7 @@ class C1_TransformUopp {
       hyde_2025[i] = (Number.isFinite(hyde_2025_raw[i]) && hyde_2025_raw[i] > 0.0) ? hyde_2025_raw[i] : 0.0;
 
     let sids_core_marg_2025 = new Float64Array(shared.sids_regions.length);
+    let sids_has_inhabited = new Uint8Array(shared.sids_regions.length);
     let sids_pixels_by_reg = shared.sids_regions.map(() => []);
 
     for (let r = 0; r < height; r++) {
@@ -794,6 +801,7 @@ class C1_TransformUopp {
         let reg = shared.sids_regions[s_idx];
         if (shared.ext_iso_raw[i] !== reg.iso_num || shared.la2025_raw[i] <= 0.0) continue;
 
+        if (ghsl_pop_2025[i] >= 1.0) sids_has_inhabited[s_idx] = 1;
         if (shared.hyde_maxln_raw[i] > 0.0) {
           sids_core_marg_2025[s_idx] += Math.min(shared.la2025_raw[i], hyde_2025[i]);
         } else if (core_dist_raw[i] <= 3.0) {
@@ -826,28 +834,14 @@ class C1_TransformUopp {
     await Promise.all(worker_queues.map((arg0_queue, arg1_wid) => new Promise((resolve, reject) => {
       let w = new Worker(__filename, {
         workerData: {
-          base_dir: base_dir,
-          core_dist_sab: shared.core_dist_sab,
-          core_nn_sab: shared.core_nn_sab,
-          dens_by_iso: dens_by_iso,
-          ext_iso_sab: shared.ext_iso_sab,
-          geopng_prefix: spec.geopng_prefix,
-          ghsl_sabs: shared.ghsl_sabs,
-          height: height,
-          hyde_maxln_sab: shared.hyde_maxln_sab,
-          hyde_years: hyde_years,
-          la2025_sab: shared.la2025_sab,
-          la_years: la_years,
-          pixel_sids_sab: shared.pixel_sids_sab,
-          priors: priors,
-          rasters_dir: paths.rasters_dir,
-          shard_dir: shard_dir,
-          sids_pixels_by_reg: sids_px_typed,
-          sids_regions: shared.sids_regions,
-          sids_targets_2025: sids_targets_2025,
-          t_indices: arg0_queue,
-          width: width,
-          years: years,
+          base_dir: base_dir, core_dist_sab: shared.core_dist_sab, core_nn_sab: shared.core_nn_sab,
+          dens_by_iso: dens_by_iso, ext_iso_sab: shared.ext_iso_sab, geopng_prefix: spec.geopng_prefix,
+          ghsl_sabs: shared.ghsl_sabs, height: height, hyde_maxln_sab: shared.hyde_maxln_sab,
+          hyde_years: hyde_years, la2025_sab: shared.la2025_sab, la_years: la_years,
+          pixel_sids_sab: shared.pixel_sids_sab, priors: priors, rasters_dir: paths.rasters_dir,
+          shard_dir: shard_dir, sids_has_inhabited: sids_has_inhabited, sids_pixels_by_reg: sids_px_typed,
+          sids_regions: shared.sids_regions, sids_targets_2025: sids_targets_2025,
+          t_indices: arg0_queue, width: width, years: years,
         },
       });
 
@@ -940,6 +934,7 @@ class C1_TransformUopp {
       nc_urban: nc_urban,
       pixel_sids_idx: new Int16Array(wd.pixel_sids_sab),
       priors: wd.priors,
+      sids_has_inhabited: wd.sids_has_inhabited,
       sids_pixels_by_reg: wd.sids_pixels_by_reg,
       sids_regions: wd.sids_regions,
       sids_targets_2025: wd.sids_targets_2025,
@@ -957,7 +952,7 @@ class C1_TransformUopp {
       let png_name = `${wd.geopng_prefix}${GeoGridUtils.formatHydeYear(year)}.png`;
 
       GeoGridUtils.writeFloat32Bin(path.join(wd.shard_dir, `${t_idx}.f32`), res.slice);
-      await GeoGridUtils.encodeFloat32GeoPNG(path.join(wd.rasters_dir, png_name), res.slice, { compression_level: 6, height: wd.height, width: wd.width });
+      await GeoGridUtils.encodeFloat32GeoPNG(path.join(wd.rasters_dir, png_name), res.slice, { compression_level: 1, height: wd.height, width: wd.width });
 
       let stats = this.getRegionTotals(res.slice, {
         ext_iso: state.ext_iso,

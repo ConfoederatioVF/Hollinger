@@ -8,7 +8,7 @@ let GeoGridUtils = require("../../core/GeoGridUtils");
 let NetCDF4Writer = require("../../core/NetCDF4Writer");
 
 /**
- * Step E: Composites all 218 timesteps (-10000 to 2025) under strict signed precedence
+ * Step E: Composites all 219 timesteps (-10000 to 2026) under strict signed precedence
  * (Land > 0, Glaciated + Permanent Floating Ice Shelves < 0, Sea/Lakes/Reservoirs = 0),
  * integrating:
  *  - Inclusive 2025 OSM coastlines + fixed GIA marine_modern || marine_paleo shelves
@@ -1045,7 +1045,7 @@ class E_AssembleOutputs {
   }
 
   /**
-   * Executes Step E: generates all 218 GeoPNGs (rasters/land_area_<year>.png) and landarea_Hollinger.nc.
+   * Executes Step E: generates all 219 GeoPNGs (rasters/land_area_<year>.png) and landarea.nc.
    *
    * @returns {Promise<void>}
    */

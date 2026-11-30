@@ -56,11 +56,14 @@ def load_geotiff_2d(tif_path: Path) -> np.ndarray:
 
 
 def build_hyde_time_mapping(hollinger_years: list[int], hyde_years: list[int]) -> list[dict]:
-  """Maps each of the 218 Hollinger years to bounding HYDE 3.5 indices and linear weight."""
+  """Maps each of the 219 Hollinger years to bounding HYDE 3.5 indices (tagging post-2025 years)."""
   hyde_idx = {y: i for i, y in enumerate(hyde_years)}
   mapping = []
   for y in hollinger_years:
-    if y in hyde_idx:
+    if y > hyde_years[-1]:
+      last_i = len(hyde_years) - 1
+      mapping.append({"year": int(y), "idx0": int(last_i), "idx1": int(last_i), "weight": 0.0, "post_hyde": True})
+    elif y in hyde_idx:
       idx = hyde_idx[y]
       mapping.append({"year": int(y), "idx0": int(idx), "idx1": int(idx), "weight": 0.0})
     else:
@@ -176,7 +179,7 @@ def main() -> None:
   )
   print(f"  [OK] Saved {npz_path}")
 
-  # 5. Precompute HYDE 3.5 timestep mapping for all 218 Hollinger years
+  # 5. Precompute HYDE 3.5 timestep mapping for all 219 Hollinger years
   hollinger_years = hc.get_timestep_years()
   hyde_years = get_hyde_years()
   hyde_dir = (base_dir / src_cfg["hyde35_rel_dir"]).resolve()

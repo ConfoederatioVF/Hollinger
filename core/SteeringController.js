@@ -341,6 +341,51 @@ class SteeringController {
   }
 
   /**
+   * Reopens an APPROVED (or active) indicator lock to PASS_1_FORMALISE (round + 1)
+   * for targeted methodology remediation, logging the reason in rollback_log.json.
+   *
+   * @param {string} arg0_indicator
+   * @param {string} [arg1_reason]
+   *
+   * @returns {Object}
+   */
+  static reopenForRemediation (arg0_indicator, arg1_reason) {
+    //Convert from parameters
+    let indicator = arg0_indicator;
+    let reason = arg1_reason ? arg1_reason : "Targeted spatial artefact remediation requested";
+
+    //Declare local instance variables
+    let lock = this.readLock(indicator);
+    if (!lock) {
+      console.error(`[Steering] No lock found for '${indicator}'. Run --init first.`);
+      return { ok: false, reason: "missing_lock" };
+    }
+
+    let paths = GeoGridUtils.resolveLandusePaths(indicator);
+    let rollback_path = path.join(paths.steering_dir, "rollback_log.json");
+    let history = fs.existsSync(rollback_path) ? JSON.parse(fs.readFileSync(rollback_path, "utf8")) : [];
+
+    history.push({
+      failed_round: lock.round,
+      findings: [reason],
+      metrics: { reopened_manually: true },
+      rolled_back_at: new Date().toISOString(),
+    });
+    if (!fs.existsSync(paths.steering_dir))
+      fs.mkdirSync(paths.steering_dir, { recursive: true });
+    fs.writeFileSync(rollback_path, JSON.stringify(history, null, 2));
+
+    lock.round = (lock.round || 1) + 1;
+    lock.state = "PASS_1_FORMALISE";
+    lock.active = true;
+    lock.findings = [reason];
+    this.writeLock(indicator, lock);
+
+    //Return statement
+    return { ok: true, round: lock.round, state: lock.state };
+  }
+
+  /**
    * CLI entrypoint for SteeringController.
    */
   static runCli () {
@@ -363,6 +408,17 @@ class SteeringController {
 
     if (args.includes("--status")) {
       this.printDashboard();
+      return;
+    }
+
+    let reopen_idx = args.indexOf("--reopen");
+    if (reopen_idx !== -1) {
+      let targets = resolveTargets(args[reopen_idx + 1]);
+      for (let i = 0; i < targets.length; i++) {
+        let res = this.reopenForRemediation(targets[i], "Historical border discontinuity & coarse block artefact remediation");
+        console.log(`[Steering] Reopen (${targets[i]}):`, JSON.stringify(res));
+        if (!res.ok) process.exitCode = 1;
+      }
       return;
     }
 

@@ -4,6 +4,7 @@ let fs = require("node:fs");
 let path = require("node:path");
 
 let GeoGridUtils = require("../../core/GeoGridUtils");
+let HollingerLanduseGPU = require("../../core/HollingerLanduseGPU");
 let LanduseHarmoniser = require("../../core/LanduseHarmoniser");
 
 /**
@@ -11,6 +12,157 @@ let LanduseHarmoniser = require("../../core/LanduseHarmoniser");
  * (ir_rice, rf_rice, ir_norice, rf_norice, tot_rice, tot_irri, tot_rainfed, cropland).
  */
 class C2_CroplandHelpers {
+  /**
+   * Executes Pass-2 water-filling SIDS gap-fill allocation over valid non-HYDE or zero-core island pixels.
+   *
+   * @param {Object} arg0_params
+   */
+  static applySidsGapFill (arg0_params) {
+    //Convert from parameters
+    let p = arg0_params;
+
+    //Declare local instance variables
+    let all_px = p.sids_px.all_pixels;
+    let core_dist = p.core_dist;
+    let core_nn = p.core_nn;
+    let ghsl25 = p.ghsl_pop_2025;
+    let has_inhab = p.sids_px.has_inhabited;
+    let hlz = p.hlz;
+    let hyde_maxln = p.hyde_maxln;
+    let kg = p.kg;
+    let la_clean = p.la_clean;
+    let num_sids = p.sids_meta.length;
+    let out_ir_norice = p.out_ir_norice;
+    let out_ir_rice = p.out_ir_rice;
+    let out_rf_norice = p.out_rf_norice;
+    let out_rf_rice = p.out_rf_rice;
+    let raw_uopp = p.raw_uopp;
+    let reg_idx = p.sids_px.region_indices;
+    let sids_core_crop_sum = new Float64Array(num_sids);
+    let sids_core_la_sum = new Float64Array(num_sids);
+    let sids_gap_avail = [];
+    let sids_gap_la_sum = new Float64Array(num_sids);
+    let sids_gap_pixels = [];
+    let sids_gap_weights = [];
+    let sids_meta = p.sids_meta;
+    let slope = p.slope;
+    let year = p.year;
+    for (let r = 0; r < num_sids; r++) {
+      sids_gap_avail.push([]); sids_gap_pixels.push([]); sids_gap_weights.push([]);
+    }
+
+    for (let k = 0; k < all_px.length; k++) {
+      let i = all_px[k];
+      let s_idx = reg_idx[k];
+      let la = la_clean[i];
+      if (la <= 0.0 || year < sids_meta[s_idx].settlement_year) continue;
+      let u = (Number.isFinite(raw_uopp[i]) && raw_uopp[i] > 0.0) ? raw_uopp[i] : 0.0;
+      let avail = Math.max(0.0, la - u);
+      if (avail <= 0.0) continue;
+
+      if (hyde_maxln[i] > 0.0) {
+        let s4 = out_ir_rice[i] + out_rf_rice[i] + out_ir_norice[i] + out_rf_norice[i];
+        sids_core_crop_sum[s_idx] += s4;
+        sids_core_la_sum[s_idx] += la;
+        if (s4 <= 0.0 && (has_inhab[s_idx] === 0 || !ghsl25 || ghsl25[i] >= 1.0)) {
+          let cs = LanduseHarmoniser.computeClimateSuitability(Math.trunc(hlz[i]), Math.trunc(kg[i]), "crop");
+          if (cs > 0.0) {
+            let slp = Number.isFinite(slope[i]) ? Math.max(0.0, slope[i]) : 0.0;
+            let w = (1.0/(1.0 + slp/5.0))*cs*avail;
+            if (w > 0.0) {
+              sids_gap_pixels[s_idx].push(i);
+              sids_gap_weights[s_idx].push(w);
+              sids_gap_avail[s_idx].push(avail);
+            }
+          }
+        }
+      } else {
+        out_ir_rice[i] = 0.0;
+        out_rf_rice[i] = 0.0;
+        out_ir_norice[i] = 0.0;
+        out_rf_norice[i] = 0.0;
+        if (has_inhab[s_idx] === 1 && ghsl25 && ghsl25[i] < 1.0) continue;
+        sids_gap_la_sum[s_idx] += la;
+        let cs = LanduseHarmoniser.computeClimateSuitability(Math.trunc(hlz[i]), Math.trunc(kg[i]), "crop");
+        if (cs > 0.0) {
+          let eff_avail = avail;
+          if (core_dist[i] > 0.0 && core_dist[i] <= 3.0) {
+            let nn = core_nn[i];
+            let la_nn = la_clean[nn];
+            if (la_nn > 0.0) {
+              let ms = sids_meta[s_idx];
+              let dc0 = out_ir_rice[nn]/la_nn;
+              let dc1 = out_rf_rice[nn]/la_nn;
+              let dc2 = out_ir_norice[nn]/la_nn;
+              let dc3 = out_rf_norice[nn]/la_nn;
+              let max_d = Math.max(0.18, Math.min(0.85, 3.5*(dc0 + dc1 + dc2 + dc3)));
+              if (ms.ir_rice_share > 0.0) max_d = Math.min(max_d, Math.max(0.18, 3.5*dc0)/ms.ir_rice_share);
+              if (ms.rf_rice_share > 0.0) max_d = Math.min(max_d, Math.max(0.18, 3.5*dc1)/ms.rf_rice_share);
+              if (ms.ir_norice_share > 0.0) max_d = Math.min(max_d, Math.max(0.18, 3.5*dc2)/ms.ir_norice_share);
+              if (ms.rf_norice_share > 0.0) max_d = Math.min(max_d, Math.max(0.18, 3.5*dc3)/ms.rf_norice_share);
+              eff_avail = Math.min(avail, max_d*la);
+            }
+          }
+          let slp = Number.isFinite(slope[i]) ? Math.max(0.0, slope[i]) : 0.0;
+          let w = (1.0/(1.0 + slp/5.0))*cs*eff_avail;
+          if (w > 0.0) {
+            sids_gap_pixels[s_idx].push(i);
+            sids_gap_weights[s_idx].push(w);
+            sids_gap_avail[s_idx].push(eff_avail);
+          }
+        }
+      }
+    }
+
+    for (let r = 0; r < num_sids; r++) {
+      let meta = sids_meta[r];
+      let px_list = sids_gap_pixels[r];
+      if (year < meta.settlement_year || px_list.length === 0) continue;
+
+      let target_total = p.sids_targets[r];
+      let residual = Math.max(0.0, target_total - sids_core_crop_sum[r]);
+      if (sids_core_crop_sum[r] > 0.0 && sids_core_la_sum[r] > 0.0 && (sids_core_la_sum[r] + sids_gap_la_sum[r]) > 0.0)
+        residual = Math.min(residual, target_total*(sids_gap_la_sum[r]/(sids_core_la_sum[r] + sids_gap_la_sum[r])));
+      if (residual <= 0.0) continue;
+
+      let avail_list = sids_gap_avail[r];
+      let w_list = sids_gap_weights[r];
+      let alloc = new Float64Array(px_list.length);
+      let remaining = residual;
+
+      for (let pass = 0; pass < 5 && remaining > 1e-6; pass++) {
+        let active_w = 0.0;
+        for (let k = 0; k < px_list.length; k++) {
+          if (alloc[k] < avail_list[k] - 1e-7) active_w += w_list[k];
+        }
+        if (active_w <= 0.0) break;
+        let overflow = 0.0;
+        for (let k = 0; k < px_list.length; k++) {
+          let headroom = avail_list[k] - alloc[k];
+          if (headroom <= 1e-7) continue;
+          let add = remaining*(w_list[k]/active_w);
+          if (add > headroom) {
+            alloc[k] = avail_list[k];
+            overflow += add - headroom;
+          } else {
+            alloc[k] += add;
+          }
+        }
+        remaining = overflow;
+      }
+
+      for (let k = 0; k < px_list.length; k++) {
+        let idx = px_list[k];
+        let c_val = Math.min(avail_list[k], alloc[k]);
+        if (c_val < 1e-4) continue;
+        out_ir_rice[idx] = c_val*meta.ir_rice_share;
+        out_rf_rice[idx] = c_val*meta.rf_rice_share;
+        out_ir_norice[idx] = c_val*meta.ir_norice_share;
+        out_rf_norice[idx] = c_val*meta.rf_norice_share;
+      }
+    }
+  }
+
   /**
    * Builds 65536-entry Float32Array country multiplier lookup tables for 2026 AD projection.
    * Combines faostat_wdi_growth_multipliers.json and subnational_irrigation_rice_sids.json.
@@ -253,6 +405,138 @@ class C2_CroplandHelpers {
   }
 
   /**
+   * Precomputes flat SIDS pixel indices so Pass-2 water-filling scans ~3,000 pixels instead of 9.33M,
+   * and records whether each SIDS region has any GHSL-inhabited pixels (pop >= 1.0).
+   *
+   * @param {Int16Array} arg0_pixel_sids_idx
+   * @param {Uint16Array} arg1_ext_iso
+   * @param {Array<Object>} arg2_sids_meta
+   * @param {Float32Array} arg3_la_2025
+   * @param {Float32Array} arg4_ghsl_pop_2025
+   *
+   * @returns {{ all_pixels: Int32Array, has_inhabited: Uint8Array, region_indices: Int16Array }}
+   */
+  static buildSidsPixelIndexList (arg0_pixel_sids_idx, arg1_ext_iso, arg2_sids_meta, arg3_la_2025, arg4_ghsl_pop_2025) {
+    //Convert from parameters
+    let pixel_sids_idx = arg0_pixel_sids_idx;
+    let ext_iso = arg1_ext_iso;
+    let sids_meta = arg2_sids_meta;
+    let la_2025 = arg3_la_2025;
+    let ghsl25 = arg4_ghsl_pop_2025;
+
+    //Declare local instance variables
+    let has_inhabited = new Uint8Array(sids_meta.length);
+    let px_arr = [];
+    let reg_arr = [];
+
+    for (let i = 0; i < pixel_sids_idx.length; i++) {
+      let s_idx = pixel_sids_idx[i];
+      if (s_idx < 0 || ext_iso[i] !== sids_meta[s_idx].iso_num) continue;
+      px_arr.push(i);
+      reg_arr.push(s_idx);
+      if (la_2025[i] > 0.0 && ghsl25 && ghsl25[i] >= 1.0)
+        has_inhabited[s_idx] = 1;
+    }
+
+    //Return statement
+    return {
+      all_pixels: Int32Array.from(px_arr),
+      has_inhabited: has_inhabited,
+      region_indices: Int16Array.from(reg_arr),
+    };
+  }
+
+  /**
+   * Computes all 8 Cropland indicator slices for one timestep on GPU (Pass 1A/1B + Derived) with
+   * fast ~3,000-pixel CPU SIDS water-filling, falling back automatically to CPU if needed.
+   *
+   * @param {Object} arg0_ctx
+   *
+   * @returns {{ arrays: Object, sums: Object }|null}
+   */
+  static computeTimestepSliceGPU (arg0_ctx) {
+    //Convert from parameters
+    let ctx = arg0_ctx;
+
+    //Guard clause
+    if (!HollingerLanduseGPU.isAvailable()) return null;
+
+    //Declare local instance variables
+    let core_dist = ctx.core_dist, core_nn = ctx.core_nn, ghsl25 = ctx.ghsl_pop_2025;
+    let height = ctx.height, hlz = ctx.hlz, hyde_maxln = ctx.hyde_maxln, kg = ctx.kg;
+    let la_clean = ctx.la_clean, num_sids = ctx.sids_meta.length, out_cropland = ctx.out_cropland;
+    let out_ir_norice = ctx.out_ir_norice, out_ir_rice = ctx.out_ir_rice;
+    let out_rf_norice = ctx.out_rf_norice, out_rf_rice = ctx.out_rf_rice;
+    let out_tot_irri = ctx.out_tot_irri, out_tot_rainfed = ctx.out_tot_rainfed;
+    let out_tot_rice = ctx.out_tot_rice, raw_uopp = ctx.raw_uopp;
+    let sids_meta = ctx.sids_meta, sids_px = ctx.sids_px, slope = ctx.slope;
+    let total_px = ctx.width*height, year = ctx.year;
+
+    let ok_p1 = HollingerLanduseGPU.runCroplandPass1({
+      core_dist: core_dist, core_nn: core_nn, ext_iso: ctx.ext_iso, ghsl25: ghsl25,
+      ghsl75: ctx.ghsl_pop_1975, height: height, hlz: hlz, hyde_ir_norice: ctx.hyde_ir_norice,
+      hyde_ir_rice: ctx.hyde_ir_rice, hyde_maxln: hyde_maxln, hyde_rf_norice: ctx.hyde_rf_norice,
+      hyde_rf_rice: ctx.hyde_rf_rice, is_2026: ctx.is_2026, kg: kg, la2025: ctx.la_2025,
+      la_clean: la_clean, mult_crop: ctx.mult_crop, mult_irri: ctx.mult_irri, mult_rice: ctx.mult_rice,
+      out_ir_norice: out_ir_norice, out_ir_rice: out_ir_rice, out_rf_norice: out_rf_norice,
+      out_rf_rice: out_rf_rice, pixel_sids_idx: ctx.pixel_sids_idx, raw_la: ctx.raw_la,
+      raw_uopp: raw_uopp, sids_iso_num: ctx.sids_iso_num, sids_settle_yr: ctx.sids_settle_yr,
+      width: ctx.width, year: year,
+    });
+    if (!ok_p1) return null;
+
+    //Fast SIDS water-fill over precomputed ~3,000 SIDS pixels
+    this.applySidsGapFill({
+      core_dist: core_dist, core_nn: core_nn, ghsl_pop_2025: ghsl25,
+      hlz: hlz, hyde_maxln: hyde_maxln, kg: kg, la_clean: la_clean,
+      out_ir_norice: out_ir_norice, out_ir_rice: out_ir_rice,
+      out_rf_norice: out_rf_norice, out_rf_rice: out_rf_rice,
+      raw_uopp: raw_uopp, sids_meta: sids_meta, sids_px: ctx.sids_px,
+      sids_targets: ctx.sids_targets, slope: slope, year: year,
+    });
+
+    let ok_d = HollingerLanduseGPU.runCroplandDerived({
+      out_cropland: out_cropland, out_ir_norice: out_ir_norice, out_ir_rice: out_ir_rice,
+      out_rf_norice: out_rf_norice, out_rf_rice: out_rf_rice, out_tot_irri: out_tot_irri,
+      out_tot_rainfed: out_tot_rainfed, out_tot_rice: out_tot_rice,
+    });
+    if (!ok_d) return null;
+
+    let sums = {
+      cropland: 0.0, ir_norice: 0.0, ir_rice: 0.0, max_identity_err_km2: 0.0,
+      rf_norice: 0.0, rf_rice: 0.0, tot_irri: 0.0, tot_rainfed: 0.0, tot_rice: 0.0, year: year,
+    };
+
+    for (let i = 0; i < total_px; i++) {
+      let v0 = out_ir_rice[i];
+      let v1 = out_rf_rice[i];
+      let v2 = out_ir_norice[i];
+      let v3 = out_rf_norice[i];
+      let vc = out_cropland[i];
+      sums.ir_rice += v0;
+      sums.rf_rice += v1;
+      sums.ir_norice += v2;
+      sums.rf_norice += v3;
+      sums.tot_rice += out_tot_rice[i];
+      sums.tot_irri += out_tot_irri[i];
+      sums.tot_rainfed += out_tot_rainfed[i];
+      sums.cropland += vc;
+      let err = Math.abs(vc - (v0 + v1 + v2 + v3));
+      if (err > sums.max_identity_err_km2) sums.max_identity_err_km2 = err;
+    }
+
+    //Return statement
+    return {
+      arrays: {
+        cropland: out_cropland, ir_norice: out_ir_norice, ir_rice: out_ir_rice,
+        rf_norice: out_rf_norice, rf_rice: out_rf_rice,
+        tot_irri: out_tot_irri, tot_rainfed: out_tot_rainfed, tot_rice: out_tot_rice,
+      },
+      sums: sums,
+    };
+  }
+
+  /**
    * Loads the 8 formalised Cropland-family steering spec.json files and matches them with landuse_config.json5.
    *
    * @param {string} arg0_base_dir
@@ -353,33 +637,15 @@ class C2_CroplandHelpers {
     let ctx = arg0_ctx;
 
     //Declare local instance variables
-    let bce_weights = ctx.bce_weights;
-    let core_dist = ctx.core_dist;
-    let core_nn = ctx.core_nn;
-    let ext_iso = ctx.ext_iso;
-    let height = ctx.height;
-    let hyde_maxln = ctx.hyde_maxln;
-    let hyde_years = ctx.hyde_years;
-    let indicator_meta = ctx.indicator_meta;
-    let la_2025 = ctx.la_2025;
-    let mult_crop = ctx.mult_crop;
-    let mult_irri = ctx.mult_irri;
-    let mult_rice = ctx.mult_rice;
-    let num_sids = ctx.sids_meta.length;
-    let out_ir_norice = ctx.buf_ir_norice;
-    let out_ir_rice = ctx.buf_ir_rice;
-    let out_rf_norice = ctx.buf_rf_norice;
-    let out_rf_rice = ctx.buf_rf_rice;
-    let pixel_sids_idx = ctx.pixel_sids_idx;
-    let scratch = ctx.buf_scratch;
-    let shard_dir = ctx.shard_dir;
-    let sids_meta = ctx.sids_meta;
-    let slope = ctx.slope;
-    let t_idx = ctx.t_idx;
-    let total_px = ctx.width*height;
-    let width = ctx.width;
-    let year = ctx.year;
-    let years_218 = ctx.years_218;
+    let bce_weights = ctx.bce_weights, core_dist = ctx.core_dist, core_nn = ctx.core_nn;
+    let ext_iso = ctx.ext_iso, height = ctx.height, hyde_maxln = ctx.hyde_maxln;
+    let hyde_years = ctx.hyde_years, indicator_meta = ctx.indicator_meta, la_2025 = ctx.la_2025;
+    let mult_crop = ctx.mult_crop, mult_irri = ctx.mult_irri, mult_rice = ctx.mult_rice;
+    let num_sids = ctx.sids_meta.length, out_ir_norice = ctx.buf_ir_norice;
+    let out_ir_rice = ctx.buf_ir_rice, out_rf_norice = ctx.buf_rf_norice, out_rf_rice = ctx.buf_rf_rice;
+    let pixel_sids_idx = ctx.pixel_sids_idx, scratch = ctx.buf_scratch, shard_dir = ctx.shard_dir;
+    let sids_meta = ctx.sids_meta, slope = ctx.slope, t_idx = ctx.t_idx;
+    let total_px = ctx.width*height, width = ctx.width, year = ctx.year, years_218 = ctx.years_218;
 
     let time_entry = LanduseHarmoniser.buildHydeTimeMapEntry(year, hyde_years, bce_weights);
     let lc_idx = LanduseHarmoniser.getLandClimateIndex(year, years_218);
@@ -413,18 +679,6 @@ class C2_CroplandHelpers {
         if (hyde_ir_norice[i] > 0.0) hyde_ir_norice[i] *= mi;
         if (hyde_rf_norice[i] > 0.0) hyde_rf_norice[i] *= mc;
       }
-    }
-
-    let sids_core_crop_sum = new Float64Array(num_sids);
-    let sids_core_la_sum = new Float64Array(num_sids);
-    let sids_gap_avail = [];
-    let sids_gap_la_sum = new Float64Array(num_sids);
-    let sids_gap_pixels = [];
-    let sids_gap_weights = [];
-    for (let r = 0; r < num_sids; r++) {
-      sids_gap_avail.push([]);
-      sids_gap_pixels.push([]);
-      sids_gap_weights.push([]);
     }
 
     //Pass 1A: Core HYDE pixels (clamped to avail) and zeroing invalid/pre-settlement cells
@@ -478,28 +732,9 @@ class C2_CroplandHelpers {
       out_rf_rice[i] = v1;
       out_ir_norice[i] = v2;
       out_rf_norice[i] = v3;
-
-      if (is_sids_match) {
-        let s4_clamped = v0 + v1 + v2 + v3;
-        sids_core_crop_sum[s_idx] += s4_clamped;
-        sids_core_la_sum[s_idx] += la;
-        if (s4_clamped <= 0.0) {
-          let cs = LanduseHarmoniser.computeClimateSuitability(Math.trunc(hlz[i]), Math.trunc(kg[i]), "crop");
-          if (cs > 0.0) {
-            let slp = Number.isFinite(slope[i]) ? Math.max(0.0, slope[i]) : 0.0;
-            let flatness = 1.0/(1.0 + slp/5.0);
-            let w = flatness*cs*avail;
-            if (w > 0.0) {
-              sids_gap_pixels[s_idx].push(i);
-              sids_gap_weights[s_idx].push(w);
-              sids_gap_avail[s_idx].push(avail);
-            }
-          }
-        }
-      }
     }
 
-    //Pass 1B: Marginal coastline (from capped Pass-1A core outputs), paleo shelf, remote island, and SIDS gap pixels
+    //Pass 1B: Marginal coastline (from capped Pass-1A core outputs), paleo shelf, remote island pixels
     for (let r = 0; r < height; r++) {
       let row_off = r*width;
 
@@ -513,47 +748,25 @@ class C2_CroplandHelpers {
         if (avail <= 0.0) continue;
 
         let s_idx = pixel_sids_idx[i];
-        let is_sids_match = (s_idx >= 0 && ext_iso[i] === sids_meta[s_idx].iso_num);
-        if (is_sids_match && year < sids_meta[s_idx].settlement_year) continue;
+        if (s_idx >= 0 && ext_iso[i] === sids_meta[s_idx].iso_num) continue;
 
-        if (is_sids_match) {
-          out_ir_rice[i] = 0.0;
-          out_rf_rice[i] = 0.0;
-          out_ir_norice[i] = 0.0;
-          out_rf_norice[i] = 0.0;
-          sids_gap_la_sum[s_idx] += la;
+        {
+          let lat = 90.0 - (r + 0.5)*(180.0/height);
+          if (lat <= -60.0) continue;
 
-          let cs = LanduseHarmoniser.computeClimateSuitability(Math.trunc(hlz[i]), Math.trunc(kg[i]), "crop");
-          if (cs > 0.0) {
-            let eff_avail = avail;
-            if (core_dist[i] > 0.0 && core_dist[i] <= 3.0) {
-              let nn = core_nn[i];
-              let la_nn = la_clean[nn];
-              if (la_nn > 0.0) {
-                let meta_s = sids_meta[s_idx];
-                let dc0 = out_ir_rice[nn]/la_nn;
-                let dc1 = out_rf_rice[nn]/la_nn;
-                let dc2 = out_ir_norice[nn]/la_nn;
-                let dc3 = out_rf_norice[nn]/la_nn;
-                let max_d = Math.max(0.18, Math.min(0.85, 3.5*(dc0 + dc1 + dc2 + dc3)));
-                if (meta_s.ir_rice_share > 0.0) max_d = Math.min(max_d, Math.max(0.18, 3.5*dc0)/meta_s.ir_rice_share);
-                if (meta_s.rf_rice_share > 0.0) max_d = Math.min(max_d, Math.max(0.18, 3.5*dc1)/meta_s.rf_rice_share);
-                if (meta_s.ir_norice_share > 0.0) max_d = Math.min(max_d, Math.max(0.18, 3.5*dc2)/meta_s.ir_norice_share);
-                if (meta_s.rf_norice_share > 0.0) max_d = Math.min(max_d, Math.max(0.18, 3.5*dc3)/meta_s.rf_norice_share);
-                eff_avail = Math.min(avail, max_d*la);
-              }
-            }
-            let slp = Number.isFinite(slope[i]) ? Math.max(0.0, slope[i]) : 0.0;
-            let flatness = 1.0/(1.0 + slp/5.0);
-            let w = flatness*cs*eff_avail;
-            if (w > 0.0) {
-              sids_gap_pixels[s_idx].push(i);
-              sids_gap_weights[s_idx].push(w);
-              sids_gap_avail[s_idx].push(eff_avail);
+          let d_px = core_dist[i];
+          if (d_px >= 18.0) continue;
+
+          if (d_px > 3.0) {
+            if (la_2025[i] > 0.0) {
+              let g25 = ctx.ghsl_pop_2025 ? ctx.ghsl_pop_2025[i] : 0.0;
+              let g75 = ctx.ghsl_pop_1975 ? ctx.ghsl_pop_1975[i] : 0.0;
+              if (!(lat > -50.0 && g25 >= 10.0 && (year >= 1950 || (g75 >= 5.0 && lat < 70.0)))) continue;
+            } else if (lat >= 70.0) {
+              continue;
             }
           }
-        } else {
-          let d_px = core_dist[i];
+
           let hlz_c = Math.trunc(hlz[i]);
           let kg_c = Math.trunc(kg[i]);
           let ice_free = (hlz_c === 0 || hlz_c === 1 || kg_c === 0 || kg_c === 30) ? 0.0 : 1.0;
@@ -587,7 +800,7 @@ class C2_CroplandHelpers {
             let nn_m = hyde_maxln[nn];
             let la_nn = la_clean[nn];
             if (nn_m > 0.0 && la_nn > 0.0) {
-              let decay = Math.exp(-(d_px - 3.0)/8.0);
+              let decay = Math.exp(-(d_px - 3.0)/6.0)*(1.0 - (d_px - 3.0)/15.0);
               let factor = decay*cs*la;
               v0 = Math.min(1.0, Math.max(0.0, out_ir_rice[nn]/la_nn))*factor;
               v1 = Math.min(1.0, Math.max(0.0, out_rf_rice[nn]/la_nn))*factor;
@@ -597,7 +810,9 @@ class C2_CroplandHelpers {
           }
 
           let s4 = v0 + v1 + v2 + v3;
-          if (s4 > avail) {
+          if (s4 < 1e-4) {
+            v0 = 0.0; v1 = 0.0; v2 = 0.0; v3 = 0.0;
+          } else if (s4 > avail) {
             let cap_ratio = avail/s4;
             v0 *= cap_ratio;
             v1 *= cap_ratio;
@@ -614,58 +829,15 @@ class C2_CroplandHelpers {
     }
 
     //Pass 2: Water-filling SIDS gap-fill allocation across valid non-HYDE island pixels
-    for (let r = 0; r < num_sids; r++) {
-      let meta = sids_meta[r];
-      if (year < meta.settlement_year) continue;
-
-      let px_list = sids_gap_pixels[r];
-      if (px_list.length === 0) continue;
-
-      let target_total = ctx.sids_targets[r];
-      let residual = Math.max(0.0, target_total - sids_core_crop_sum[r]);
-      if (sids_core_crop_sum[r] > 0.0 && sids_core_la_sum[r] > 0.0 && (sids_core_la_sum[r] + sids_gap_la_sum[r]) > 0.0) {
-        let nc_share = sids_gap_la_sum[r]/(sids_core_la_sum[r] + sids_gap_la_sum[r]);
-        residual = Math.min(residual, target_total*nc_share);
-      }
-      if (residual <= 0.0) continue;
-
-      let avail_list = sids_gap_avail[r];
-      let w_list = sids_gap_weights[r];
-      let alloc = new Float64Array(px_list.length);
-      let remaining = residual;
-
-      for (let pass = 0; pass < 5 && remaining > 1e-6; pass++) {
-        let active_w = 0.0;
-        for (let k = 0; k < px_list.length; k++) {
-          if (alloc[k] < avail_list[k] - 1e-7)
-            active_w += w_list[k];
-        }
-        if (active_w <= 0.0) break;
-
-        let overflow = 0.0;
-        for (let k = 0; k < px_list.length; k++) {
-          let headroom = avail_list[k] - alloc[k];
-          if (headroom <= 1e-7) continue;
-          let add = remaining*(w_list[k]/active_w);
-          if (add > headroom) {
-            alloc[k] = avail_list[k];
-            overflow += add - headroom;
-          } else {
-            alloc[k] += add;
-          }
-        }
-        remaining = overflow;
-      }
-
-      for (let k = 0; k < px_list.length; k++) {
-        let idx = px_list[k];
-        let c_val = Math.min(avail_list[k], alloc[k]);
-        out_ir_rice[idx] = c_val*meta.ir_rice_share;
-        out_rf_rice[idx] = c_val*meta.rf_rice_share;
-        out_ir_norice[idx] = c_val*meta.ir_norice_share;
-        out_rf_norice[idx] = c_val*meta.rf_norice_share;
-      }
-    }
+    let sids_px = ctx.sids_px || this.buildSidsPixelIndexList(pixel_sids_idx, ext_iso, sids_meta, la_2025, ctx.ghsl_pop_2025);
+    this.applySidsGapFill({
+      core_dist: core_dist, core_nn: core_nn, ghsl_pop_2025: ctx.ghsl_pop_2025,
+      hlz: hlz, hyde_maxln: hyde_maxln, kg: kg, la_clean: la_clean,
+      out_ir_norice: out_ir_norice, out_ir_rice: out_ir_rice,
+      out_rf_norice: out_rf_norice, out_rf_rice: out_rf_rice,
+      raw_uopp: raw_uopp, sids_meta: sids_meta, sids_px: sids_px,
+      sids_targets: ctx.sids_targets, slope: slope, year: year,
+    });
 
     //Pass 3: Export all 8 indicators (GeoPNG + temporary .f32 shard) with bit-for-bit accounting identities
     let sums = {
@@ -751,62 +923,6 @@ class C2_CroplandHelpers {
   }
 
   /**
-   * Verifies presence of all Pass-1/Pass-2 prerequisites for the Cropland suite without throwing.
-   *
-   * @param {string} arg0_base_dir
-   * @param {Object} arg1_cfg
-   *
-   * @returns {{ missing_required: Array<string>, missing_uopp: boolean, status_list: Array<Object> }}
-   */
-  static verifyInputReadiness (arg0_base_dir, arg1_cfg) {
-    //Convert from parameters
-    let base_dir = arg0_base_dir;
-    let cfg = arg1_cfg;
-
-    //Declare local instance variables
-    let checks = [
-      { key: "hyde_maxln", path: path.join(base_dir, "landuse", "2.intermediates", "hyde_maxln.f32"), req: true },
-      { key: "core_dist_px", path: path.join(base_dir, "landuse", "2.intermediates", "core_dist_px.f32"), req: true },
-      { key: "core_nn_idx", path: path.join(base_dir, "landuse", "2.intermediates", "core_nn_idx.u32"), req: true },
-      { key: "extended_iso", path: path.join(base_dir, "landuse", "2.intermediates", "extended_iso.u16"), req: true },
-      { key: "hollinger_land_2025", path: path.join(base_dir, "landuse", "2.intermediates", "hollinger_land_2025.f32"), req: true },
-      { key: "slope_5m", path: path.join(base_dir, "landuse", "2.intermediates", "slope_5m.f32"), req: true },
-      { key: "faostat_wdi_growth_multipliers", path: path.join(base_dir, "landuse", "2.intermediates", "faostat_wdi_growth_multipliers.json"), req: true },
-      { key: "faostat_wdi_country_panel", path: path.join(base_dir, "landuse", "1.raw_data", "faostat_wdi_country_panel.json"), req: true },
-      { key: "subnational_irrigation_rice_sids", path: path.join(base_dir, "landuse", "1.raw_data", "subnational_irrigation_rice_sids.json"), req: true },
-      { key: "archaeo_historical_priors", path: path.join(base_dir, "landuse", "1.raw_data", "archaeo_historical_priors.json"), req: true },
-      { key: "landarea_nc", path: path.resolve(base_dir, cfg.sources.landarea_nc_rel), req: true },
-      { key: "holdridge_nc", path: path.resolve(base_dir, cfg.sources.holdridge_nc_rel), req: true },
-      { key: "koeppen_nc", path: path.resolve(base_dir, cfg.sources.koeppen_nc_rel), req: true },
-      { key: "hyde_ir_rice", path: path.resolve(base_dir, cfg.sources.hyde35_dir_rel, "irrigated_rice.nc"), req: true },
-      { key: "hyde_rf_rice", path: path.resolve(base_dir, cfg.sources.hyde35_dir_rel, "rainfed_rice.nc"), req: true },
-      { key: "hyde_ir_norice", path: path.resolve(base_dir, cfg.sources.hyde35_dir_rel, "irrigated_not_rice.nc"), req: true },
-      { key: "hyde_rf_norice", path: path.resolve(base_dir, cfg.sources.hyde35_dir_rel, "rainfed_not_rice.nc"), req: true },
-      { key: "uopp_nc", path: path.join(base_dir, "exports", "uopp.nc"), req: false },
-    ];
-    let missing_required = [];
-    let missing_uopp = false;
-    let status_list = [];
-
-    for (let i = 0; i < checks.length; i++) {
-      let item = checks[i];
-      let exists = fs.existsSync(item.path);
-      status_list.push({ exists: exists, key: item.key, path: item.path });
-      if (!exists) {
-        if (item.key === "uopp_nc") missing_uopp = true;
-        else if (item.req) missing_required.push(item.path);
-      }
-    }
-
-    //Return statement
-    return {
-      missing_required: missing_required,
-      missing_uopp: missing_uopp,
-      status_list: status_list,
-    };
-  }
-
-  /**
    * Writes one timestep GeoPNG and temporary float32 shard for a single indicator.
    *
    * @param {string} arg0_id
@@ -852,7 +968,7 @@ class C2_CroplandHelpers {
 
     if (force || !fs.existsSync(png_path)) {
       await GeoGridUtils.encodeFloat32GeoPNG(png_path, data, {
-        compression_level: 4,
+        compression_level: 1,
         height: height,
         width: width,
       });

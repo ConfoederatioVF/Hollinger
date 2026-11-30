@@ -341,7 +341,7 @@ class D_BuildDynamicOverlays {
       }
 
       let raw_year = Number(props.YEAR_DAM || props.YEAR || props.YEAR_SRC || -99);
-      let impound_year = (raw_year >= 1800 && raw_year <= 2025) ? Math.round(raw_year) : fallback_year;
+      let impound_year = (raw_year >= 1800 && raw_year <= 2026) ? Math.round(raw_year) : fallback_year;
 
       //R3-D03: Inside large reservoirs (>=500 km2: Smallwood, Caniapiscau, Robert-Bourassa, Manicouagan, etc.),
       //strip sub-pixel micro-islet holes (<25 km2) while preserving all real islands >=25 km2 (incl. Rene-Levasseur 2020 km2!)
@@ -611,7 +611,7 @@ class D_BuildDynamicOverlays {
    * Precomputes exact 30" ETOPO topographic-contour masks for all seeded closed basins
    * (Caspian, Black Sea Neoeuxinian, Aral South/North, Lake Chad / Mega-Chad, Lake Urmia)
    * and Holocene alluvial prograding deltas (Mesopotamia/Persian Gulf, China Bohai/Yellow/Yangtze/PRD, Nile, Po)
-   * across all 218 keyframes!
+   * across all 219 keyframes!
    *
    * @param {Object} arg0_cfg
    * @param {Object} arg1_hcfg

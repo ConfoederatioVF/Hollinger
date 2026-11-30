@@ -29,7 +29,7 @@ class HollingerPipeline {
       ["B", "Build Modern 2025 Anchor", () => B_BuildModernAnchor.run()],
       ["C", "Build Paleo GIA & Deglaciation", () => C_BuildPaleoGiaIce.run()],
       ["D", "Build Dynamic Overlays (Reclamation, Reservoirs, Paleolakes)", () => D_BuildDynamicOverlays.run()],
-      ["E", "Assemble NetCDF-4 & 218 GeoPNGs", () => E_AssembleOutputs.run()],
+      ["E", "Assemble NetCDF-4 & 219 GeoPNGs", () => E_AssembleOutputs.run()],
       ["F", "Run Optical & Quantitative QA (vs HYDE & GHS POP)", () => F_AuditOpticalQA.run()],
       ["G", "Render 4K Equal Earth QBAM Animation (12 026 Frames)", () => G_RenderAnimation.run()],
     ];

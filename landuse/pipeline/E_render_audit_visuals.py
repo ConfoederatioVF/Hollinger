@@ -9,6 +9,7 @@ under tests/diagnostics/landuse/<id>/spot_checks/.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import sys
 from pathlib import Path
 
@@ -347,10 +348,107 @@ def render_islands_coasts_paleo(ind_cfg: dict, cfg: dict, ds_hol, ds_la, hol_yea
   return out_path
 
 
+def render_artefact_remediation_sheet(
+  ind_cfg: dict,
+  cfg: dict,
+  ds_hol,
+  ds_la,
+  hol_years: list[int],
+  la_years: list[int],
+  hyde_years: list[int],
+  out_dir: Path,
+) -> Path:
+  ind_id = ind_cfg["id"]
+  var_name = ind_cfg["var_name"]
+  hol_var = ds_hol.variables[var_name]
+  la_var = ds_la.variables["land_area"]
+
+  if ind_id == "shifting":
+    panels = [
+      ("Amazon 900 AD", 900, (-15.0, 5.0, -76.0, -48.0)),
+      ("Congo 900 AD", 900, (-10.0, 6.0, 10.0, 32.0)),
+      ("Borneo 2000 AD", 2000, (-4.5, 7.5, 108.5, 119.5)),
+      ("SE Asia / Mainland 2000 AD", 2000, (8.0, 26.0, 92.0, 110.0)),
+    ]
+  else:
+    panels = [
+      ("Mongolia & Inner Mongolia (900 AD)", 900, (41.0, 53.0, 87.0, 120.0)),
+      ("W. Mongolia Checkerboard Zoom (900 AD)", 900, (46.0, 49.5, 95.0, 101.0)),
+      ("Eurasian Steppe / Sahel / Andes (900 AD)", 900, (-30.0, 62.0, -82.0, 125.0)),
+      ("India & Deccan (900 AD)", 900, (6.0, 32.0, 68.0, 96.0)),
+      ("India & Deccan (2025 AD)", 2025, (6.0, 32.0, 68.0, 96.0)),
+      ("Xinjiang & Tarim / Gansu (2025 AD)", 2025, (34.0, 48.0, 74.0, 102.0)),
+    ]
+
+  rows = len(panels)
+  fig, axes = plt.subplots(rows, 2, figsize=(13, 3.5 * rows), dpi=140, constrained_layout=True)
+  fig.suptitle(f"Hollinger '{ind_id}' Border, Block & Checkerboard Remediation: Raw HYDE vs Hollinger (log1p(v*2))", fontsize=13, fontweight="bold")
+
+  cmap_p = plt.get_cmap("inferno").copy()
+  cmap_p.set_bad(color="#20242a")
+  cmap_p.set_under(color="#30343a")
+
+  needed_years = sorted({p[1] for p in panels})
+  cache_hol = {}
+  cache_hyde = {}
+  cache_la = {}
+  for yr in needed_years:
+    ti = hol_years.index(yr)
+    cache_hol[yr] = np.asarray(hol_var[ti, :, :], dtype=np.float32)
+    cache_la[yr] = get_land_slice(la_var, la_years, yr)
+    h_sl = load_hyde_slice(ind_cfg, yr, cfg, hyde_years)
+    cache_hyde[yr] = h_sl if h_sl is not None else np.zeros_like(cache_hol[yr])
+
+  for r_idx, (title, yr, bbox) in enumerate(panels):
+    rs, cs, ext = bbox_to_slices(*bbox)
+    sub_la = cache_la[yr][rs, cs]
+    sub_hyde = np.where(sub_la > 0.0, cache_hyde[yr][rs, cs], 0.0)
+    sub_hol = np.where(sub_la > 0.0, cache_hol[yr][rs, cs], 0.0)
+
+    p_hyde = np.log1p(np.maximum(0.0, sub_hyde) * 2.0)
+    p_hol = np.log1p(np.maximum(0.0, sub_hol) * 2.0)
+    vmax_p = max(1.0, float(np.max(p_hyde)), float(np.max(p_hol)))
+    mask_l = sub_la > 0.0
+
+    for c_idx, (arr, tag) in enumerate([(p_hyde, "Raw HYDE"), (p_hol, "Hollinger Harmonised")]):
+      ax = axes[r_idx, c_idx]
+      disp = np.ma.masked_where(~mask_l, arr)
+      ax.imshow(disp, cmap=cmap_p, vmin=0.005, vmax=vmax_p, extent=ext, interpolation="nearest", aspect="auto")
+      ax.set_title(f"{title} — {tag}", fontsize=9.5)
+      ax.set_xticks([])
+      ax.set_yticks([])
+
+  out_path = out_dir / f"{ind_id}_artefact_remediation.png"
+  fig.savefig(out_path, dpi=140)
+  plt.close(fig)
+  return out_path
+
+
+def render_indicator_worker(task: tuple) -> str:
+  ind_cfg, cfg, hyde_years, hyde_maxln = task
+  ind_id = ind_cfg["id"]
+  nc_path = BASE_DIR / "exports" / ind_cfg["nc_filename"]
+  if not nc_path.exists():
+    return f"[E_visuals] Skipping '{ind_id}': missing {nc_path}"
+
+  out_dir = BASE_DIR / "tests" / "diagnostics" / "landuse" / ind_id / "spot_checks"
+  out_dir.mkdir(parents=True, exist_ok=True)
+
+  with nc.Dataset(str(BASE_DIR / cfg["sources"]["landarea_nc_rel"]), "r") as ds_la, \
+       nc.Dataset(str(nc_path), "r") as ds_hol:
+    la_years = [int(x) for x in ds_la.variables["time"][:]]
+    hol_years = [int(x) for x in ds_hol.variables["time"][:]]
+    p1 = render_global_comparison(ind_cfg, cfg, ds_hol, ds_la, hol_years, la_years, hyde_years, out_dir)
+    p2 = render_islands_coasts_paleo(ind_cfg, cfg, ds_hol, ds_la, hol_years, la_years, hyde_years, hyde_maxln, out_dir)
+    p3 = render_artefact_remediation_sheet(ind_cfg, cfg, ds_hol, ds_la, hol_years, la_years, hyde_years, out_dir)
+  return f"[E_visuals] Rendered {p1.name}, {p2.name} & {p3.name} for '{ind_id}'"
+
+
 def main() -> int:
   parser = argparse.ArgumentParser(description="Pass-4 Visual Spot-Check Renderer for landuse_Hollinger.")
   parser.add_argument("--indicator", type=str, default=None, help="Single indicator ID (or comma-separated)")
   parser.add_argument("--all", action="store_true", help="Render all 14 indicators")
+  parser.add_argument("--workers", type=int, default=8, help="Parallel worker processes")
   args = parser.parse_args()
 
   cfg = hc.load_json5("landuse_config.json5")
@@ -366,26 +464,17 @@ def main() -> int:
 
   hyde_years = load_hyde35_years()
   hyde_maxln = np.fromfile(str(BASE_DIR / "landuse" / "2.intermediates" / "hyde_maxln.f32"), dtype=np.float32).reshape((GRID_H, GRID_W))
-  ds_la = nc.Dataset(str(BASE_DIR / cfg["sources"]["landarea_nc_rel"]), "r")
-  la_years = [int(x) for x in ds_la.variables["time"][:]]
+  tasks = [(ind_cfg, cfg, hyde_years, hyde_maxln) for ind_cfg in targets]
+  n_workers = max(1, min(args.workers, len(tasks)))
 
-  for ind_cfg in targets:
-    ind_id = ind_cfg["id"]
-    nc_path = BASE_DIR / "exports" / ind_cfg["nc_filename"]
-    if not nc_path.exists():
-      print(f"[E_visuals] Skipping '{ind_id}': missing {nc_path}")
-      continue
+  if n_workers == 1:
+    for t in tasks:
+      print(render_indicator_worker(t))
+  else:
+    with ProcessPoolExecutor(max_workers=n_workers) as pool:
+      for msg in pool.map(render_indicator_worker, tasks):
+        print(msg)
 
-    out_dir = BASE_DIR / "tests" / "diagnostics" / "landuse" / ind_id / "spot_checks"
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    with nc.Dataset(str(nc_path), "r") as ds_hol:
-      hol_years = [int(x) for x in ds_hol.variables["time"][:]]
-      p1 = render_global_comparison(ind_cfg, cfg, ds_hol, ds_la, hol_years, la_years, hyde_years, out_dir)
-      p2 = render_islands_coasts_paleo(ind_cfg, cfg, ds_hol, ds_la, hol_years, la_years, hyde_years, hyde_maxln, out_dir)
-      print(f"[E_visuals] Rendered {p1.name} & {p2.name} for '{ind_id}'")
-
-  ds_la.close()
   return 0
 
 

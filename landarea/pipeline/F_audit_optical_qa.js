@@ -191,7 +191,7 @@ class F_AuditOpticalQA {
     let max_roundtrip_err = 0.0;
     let nan_count = 0;
     let out_of_bounds = 0;
-    let sample_years_set = new Set([-10000, -9000, -8900, -8800, -8700, -8600, -8500, -8200, -8000, -7600, -7000, -6000, -5500, -4000, -3800, -500, 0, 100, 800, 1500, 1600, 1700, 1800, 1840, 1850, 1860, 1900, 1910, 1920, 1930, 1950, 1957, 1960, 1968, 1970, 1980, 1985, 2000, 2005, 2015, 2025]);
+    let sample_years_set = new Set([-10000, -9000, -8900, -8800, -8700, -8600, -8500, -8200, -8000, -7600, -7000, -6000, -5500, -4000, -3800, -500, 0, 100, 800, 1500, 1600, 1700, 1800, 1840, 1850, 1860, 1900, 1910, 1920, 1930, 1950, 1957, 1960, 1968, 1970, 1980, 1985, 2000, 2005, 2015, 2025, 2026]);
     let cached_slices = {};
 
     for (let ti = 0; ti < years.length; ti++) {
@@ -247,6 +247,12 @@ class F_AuditOpticalQA {
     let hyde_la = this.loadHydeAsc(hyde_asc_path);
     let ghs_pop = GeoGridUtils.decodeFloat32GeoPNG(ghs_png_path).data;
     let holl_2025 = cached_slices[2025];
+    let holl_2026 = cached_slices[2026];
+    let max_abs_diff_2025_2026 = 0.0;
+    for (let k = 0; k < holl_2025.length; k++) {
+      let d26 = Math.abs(holl_2026[k] - holl_2025[k]);
+      if (d26 > max_abs_diff_2025_2026) max_abs_diff_2025_2026 = d26;
+    }
 
     let evalGhsOverlap = (arg0_row_shift) => {
       let shift = arg0_row_shift;
@@ -527,6 +533,7 @@ class F_AuditOpticalQA {
       },
       ghs_vs_hyde_vs_hollinger_aligned_1row: evalGhsOverlap(1),
       ghs_vs_hyde_vs_hollinger_raw: evalGhsOverlap(0),
+      max_abs_diff_2025_2026: max_abs_diff_2025_2026,
       max_geopng_netcdf_roundtrip_err: max_roundtrip_err,
       nan_or_inf_cells: nan_count,
       netcdf_shape: shape,
@@ -714,9 +721,16 @@ class F_AuditOpticalQA {
     ];
     await this.renderRegionalGrid(path.join(paths.diagnostics_dir, "agassiz_ojibway_audit.png"), agassiz_panels, cell_area);
 
+    let invariants_ok = (
+      shape[0] === 219 &&
+      max_roundtrip_err === 0.0 &&
+      nan_count === 0 &&
+      out_of_bounds === 0 &&
+      max_abs_diff_2025_2026 === 0.0
+    );
     console.log("[F_audit] Saved global_ghs_vs_hyde_vs_hollinger.png, regional_audit_panels.png, paleo_topology_audit.png, user_9_issues_audit.png, drained_lakes_audit.png, bohai_tulare_nl_audit.png, nl_polders_audit.png & agassiz_ojibway_audit.png.");
-    if (lake_failures > 0 || bohai_failures > 0 || !nl_ok || !nl_polders_ok || !oj_ok || !agassiz_straight_ok) {
-      console.error(`[F_audit] FAILED QA checks! lake_failures=${lake_failures}, bohai_failures=${bohai_failures}, nl_ok=${nl_ok}, nl_polders_ok=${nl_polders_ok}, oj_ok=${oj_ok}, agassiz_straight_ok=${agassiz_straight_ok}`);
+    if (!invariants_ok || lake_failures > 0 || bohai_failures > 0 || !nl_ok || !nl_polders_ok || !oj_ok || !agassiz_straight_ok) {
+      console.error(`[F_audit] FAILED QA checks! invariants_ok=${invariants_ok}, shape0=${shape[0]}, roundtrip=${max_roundtrip_err}, nan=${nan_count}, oob=${out_of_bounds}, diff2526=${max_abs_diff_2025_2026}, lake_failures=${lake_failures}, bohai_failures=${bohai_failures}, nl_ok=${nl_ok}, nl_polders_ok=${nl_polders_ok}, oj_ok=${oj_ok}, agassiz_straight_ok=${agassiz_straight_ok}`);
       process.exit(1);
     }
   }

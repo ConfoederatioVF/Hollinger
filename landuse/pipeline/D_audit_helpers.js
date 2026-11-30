@@ -10,19 +10,399 @@ let NetCDF4Writer = require("../../core/NetCDF4Writer");
 /**
  * Shared Pure-Node.js helper utilities for Pass-4 Adversarial Land-Use Auditing:
  * static mask loading, CF-1.8 metadata & GeoPNG round-trip verification, HYDE 3.5 / derived /
- * HYDE 3.3 reference loading, shifting 5-arcminute downscaling diagnostics, SIDS & 2026 continuity checks.
+ * HYDE 3.3 reference loading, border cliff & block-artefact diagnostics, shifting 5-arcminute
+ * downscaling diagnostics, SIDS & 2026 continuity checks.
  */
 class D_AuditHelpers {
   /**
-   * Computes overlap similarity metrics (L1 Bray-Curtis %, cosine similarity, Pearson r, global ratio)
-   * over M_overlap = (la > 0 && hyde_maxln > 0 && (H > 0 || Y > 0)).
+   * Gate 7: Verifies zero uninhabited/Antarctica/pre-1900-Arctic leakage across all 14 indicators
+   * and verifies border cliff and 0.5-deg block ratios do not exceed raw HYDE 3.5 by > 8%.
+   *
+   * @param {Object} arg0_ind_cfg
+   * @param {Object} arg1_nc_handle
+   * @param {Object} arg2_ctx
+   *
+   * @returns {Promise<{ by_year: Object, findings: Array<string>, ok: boolean }>}
+   */
+  static async checkHabitationAndFidelityVsHyde (arg0_ind_cfg, arg1_nc_handle, arg2_ctx) {
+    //Convert from parameters
+    let ind_cfg = arg0_ind_cfg;
+    let nc = arg1_nc_handle;
+    let ctx = arg2_ctx;
+
+    //Declare local instance variables
+    let by_year = {};
+    let ext_iso = ctx.ext_iso;
+    let findings = [];
+    let ghsl25 = ctx.ghsl_pop_2025;
+    let handles = await this.openHydeHandles(ind_cfg, ctx);
+    let hyde_iso = ctx.hyde_iso;
+    let is_shift = (ind_cfg.id === "shifting");
+    let la2025 = ctx.la2025;
+    let max_bc_vs_hyde = ctx.cfg.audit.max_border_cliff_ratio_vs_hyde || 1.08;
+    let max_hd_vs_hyde = ctx.cfg.audit.max_half_deg_ratio_vs_hyde || 1.08;
+    let maxln = ctx.hyde_maxln;
+    let px_sids = ctx.sids_map.pixel_sids_idx;
+    let sids_has_inhab = ctx.sids_has_inhabited;
+    let sids_regs = ctx.sids_map.regions;
+    let test_years = is_shift ? [-5000, 900, 1700, 1950, 2023] : [-5000, 900, 1700, 1950, 2025];
+
+    let measureCoreFidelity = (arg0_arr, arg1_la) => {
+      let arr = arg0_arr;
+      let la = arg1_la;
+      let b_c = 0, b_s = 0.0, i_c = 0, i_s = 0.0;
+      let h_bd = 0.0, h_bc = 0, h_bz = 0, h_id = 0.0, h_ic = 0, h_iz = 0;
+
+      for (let y = 180; y < 1980; y++) {
+        let row = y*4320;
+        let is_by = (y % 6 === 0);
+        for (let x = 1; x < 4319; x++) {
+          let i = row + x;
+          if (la[i] <= 1.0 || maxln[i] <= 1.0) continue;
+          let v = Number.isFinite(arr[i]) && arr[i] > 0.0 ? arr[i] : 0.0;
+          let d0 = Math.min(1.0, Math.max(0.0, v/la[i]));
+
+          if (la[i - 1] > 1.0 && maxln[i - 1] > 1.0) {
+            let vl = Number.isFinite(arr[i - 1]) && arr[i - 1] > 0.0 ? arr[i - 1] : 0.0;
+            let d = Math.abs(v - vl);
+            let zt = ((v > 0.005) !== (vl > 0.005)) ? 1 : 0;
+            if (x % 6 === 0) { h_bd += d; h_bz += zt; h_bc++; } else { h_id += d; h_ic++; h_iz += zt; }
+            if (hyde_iso[i] !== 0 && hyde_iso[i - 1] !== 0 && (v > 0.0 || vl > 0.0)) {
+              let dd = Math.abs(d0 - Math.min(1.0, Math.max(0.0, vl/la[i - 1])));
+              if (hyde_iso[i] !== hyde_iso[i - 1]) { b_s += dd; b_c++; } else { i_s += dd; i_c++; }
+            }
+          }
+          if (la[i - 4320] > 1.0 && maxln[i - 4320] > 1.0) {
+            let vu = Number.isFinite(arr[i - 4320]) && arr[i - 4320] > 0.0 ? arr[i - 4320] : 0.0;
+            let d = Math.abs(v - vu);
+            let zt = ((v > 0.005) !== (vu > 0.005)) ? 1 : 0;
+            if (is_by) { h_bd += d; h_bz += zt; h_bc++; } else { h_id += d; h_ic++; h_iz += zt; }
+            if (hyde_iso[i] !== 0 && hyde_iso[i - 4320] !== 0 && (v > 0.0 || vu > 0.0)) {
+              let dd = Math.abs(d0 - Math.min(1.0, Math.max(0.0, vu/la[i - 4320])));
+              if (hyde_iso[i] !== hyde_iso[i - 4320]) { b_s += dd; b_c++; } else { i_s += dd; i_c++; }
+            }
+          }
+        }
+      }
+
+      return {
+        bc: (b_c >= 50 && i_c >= 100 && i_s > 1e-9) ? (b_s/b_c)/(i_s/i_c) : null,
+        b_c: b_c,
+        h_dr: (h_bc >= 100 && h_ic >= 100 && h_id > 1e-9) ? (h_bd/h_bc)/(h_id/h_ic) : null,
+        h_zr: (h_bc >= 100 && h_ic >= 100 && h_iz > 20) ? (h_bz/h_bc)/(h_iz/h_ic) : null,
+      };
+    };
+
+    for (let e = 0; e < test_years.length; e++) {
+      let yr = test_years[e];
+      let t_idx = ctx.hol_years.indexOf(yr);
+      if (t_idx === -1) continue;
+
+      let slice = nc.getSlice(ind_cfg.var_name, [[t_idx, t_idx + 1], [0, 2160], [0, 4320]]);
+      let la = ctx.getLandAreaSlice(yr);
+      let ant_px = 0, pre1900_arc_px = 0, uninh_px = 0;
+
+      for (let y = 0; y < 2160; y++) {
+        let lat = 90.0 - (y + 0.5)*(180.0/2160);
+        let row = y*4320;
+        for (let x = 0; x < 4320; x++) {
+          let i = row + x;
+          let v = slice[i];
+          if (v <= 0.0) continue;
+          if (lat <= -60.0) ant_px++;
+          if (maxln[i] <= 0.0 && ctx.core_dist_px[i] > 3.0) {
+            if (yr < 1900 && lat >= 70.0) pre1900_arc_px++;
+            if (la2025[i] > 0.0 && ghsl25[i] < 1.0) {
+              let sid = px_sids[i];
+              let is_fallback_sids = (sid >= 0 && ext_iso[i] === sids_regs[sid].iso_num && sids_has_inhab[sid] === 0);
+              if (!is_fallback_sids) uninh_px++;
+            }
+          }
+        }
+      }
+
+      if (ant_px > (ctx.cfg.audit.max_antarctica_nonzero_px || 0))
+        findings.push(`Habitation leak at ${yr}: ${ant_px} non-zero pixel(s) in Antarctica (lat <= -60)`);
+      if (uninh_px > (ctx.cfg.audit.max_uninhabited_remote_px || 0))
+        findings.push(`Habitation leak at ${yr}: ${uninh_px} non-zero pixel(s) on uninhabited remote islands/seabeds`);
+      if (pre1900_arc_px > (ctx.cfg.audit.max_pre1900_high_arctic_noncore_px || 0))
+        findings.push(`Habitation leak at ${yr}: ${pre1900_arc_px} pre-1900 non-core pixel(s) in High Arctic (lat >= 70)`);
+
+      let rec = { antarctica_px: ant_px, pre1900_high_arctic_noncore_px: pre1900_arc_px, uninhabited_remote_px: uninh_px };
+
+      if (!is_shift && yr >= 900) {
+        let hyde_sl = this.loadHydeReferenceSlice(ind_cfg, yr, ctx, handles);
+        if (hyde_sl) {
+          let hm = measureCoreFidelity(slice, la);
+          let ym = measureCoreFidelity(hyde_sl, la);
+          if (hm.bc !== null && ym.bc !== null && ym.bc >= 0.05) {
+            let ratio_bc = hm.bc/ym.bc;
+            rec.border_cliff_hol = Number(hm.bc.toFixed(4));
+            rec.border_cliff_hyde = Number(ym.bc.toFixed(4));
+            rec.border_cliff_ratio_vs_hyde = Number(ratio_bc.toFixed(4));
+            if (ratio_bc > max_bc_vs_hyde)
+              findings.push(`Border discontinuity exceeds HYDE at ${yr}: hol/hyde=${ratio_bc.toFixed(3)}x > ${max_bc_vs_hyde}`);
+          }
+          if (hm.h_dr !== null && ym.h_dr !== null && ym.h_dr > 0.05) {
+            let r_dr = hm.h_dr/ym.h_dr;
+            rec.half_deg_diff_ratio_vs_hyde = Number(r_dr.toFixed(4));
+            if (r_dr > max_hd_vs_hyde)
+              findings.push(`0.5-deg block diff exceeds HYDE at ${yr}: hol/hyde=${r_dr.toFixed(3)}x > ${max_hd_vs_hyde}`);
+          }
+          if (hm.h_zr !== null && ym.h_zr !== null && ym.h_zr > 0.05) {
+            let r_zr = hm.h_zr/ym.h_zr;
+            rec.half_deg_zero_ratio_vs_hyde = Number(r_zr.toFixed(4));
+            if (r_zr > max_hd_vs_hyde)
+              findings.push(`0.5-deg block zero-edge exceeds HYDE at ${yr}: hol/hyde=${r_zr.toFixed(3)}x > ${max_hd_vs_hyde}`);
+          }
+        }
+      }
+
+      by_year[String(yr)] = rec;
+    }
+
+    let handle_keys = Object.keys(handles);
+    for (let i = 0; i < handle_keys.length; i++) {
+      if (handles[handle_keys[i]]) handles[handle_keys[i]].close();
+    }
+
+    //Return statement
+    return {
+      by_year: by_year,
+      findings: findings,
+      ok: findings.length === 0,
+    };
+  }
+
+  /**
+   * Gate 8: Validates CUDA optical diff sheets (4 PNGs) and optical_metrics.json thresholds
+   * (spillover <= 3.0%, erasure <= 3.0%, gradient sharpness >= 0.80, core similarity >= 95.0%).
+   *
+   * @param {Object} arg0_ind_cfg
+   * @param {Object} arg1_ctx
+   *
+   * @returns {{ findings: Array<string>, metrics: Object|null, ok: boolean }}
+   */
+  static checkOpticalDiffMetrics (arg0_ind_cfg, arg1_ctx) {
+    //Convert from parameters
+    let ind_cfg = arg0_ind_cfg;
+    let ctx = arg1_ctx;
+
+    //Declare local instance variables
+    let findings = [];
+    let is_shift = (ind_cfg.id === "shifting");
+    let max_erase = ctx.cfg.audit.max_optical_erasure_pct || 3.0;
+    let max_spill = ctx.cfg.audit.max_optical_spillover_pct || 3.0;
+    let min_grad = ctx.cfg.audit.min_optical_grad_ratio || 0.80;
+    let min_sim = ctx.cfg.audit.min_overlap_similarity_pct || 95.0;
+    let opt_dir = path.join(ctx.base_dir, "tests", "diagnostics", "landuse", ind_cfg.id, "optical_diff");
+    let metrics_path = path.join(opt_dir, "optical_metrics.json");
+    let req_sheets = [
+      "optical_diff_900AD.png",
+      "optical_diff_1700AD.png",
+      "optical_diff_1950AD.png",
+      is_shift ? "optical_diff_2023AD.png" : "optical_diff_2025AD.png",
+    ];
+
+    for (let i = 0; i < req_sheets.length; i++) {
+      let sp = path.join(opt_dir, req_sheets[i]);
+      if (!fs.existsSync(sp))
+        findings.push(`Missing optical diff PNG sheet: ${sp}`);
+    }
+
+    if (!fs.existsSync(metrics_path)) {
+      findings.push(`Missing optical_metrics.json (run E_render_optical_diff_audit.py --indicator=${ind_cfg.id})`);
+      //Return statement
+      return { findings: findings, metrics: null, ok: false };
+    }
+
+    let metrics = JSON.parse(fs.readFileSync(metrics_path, "utf8"));
+    let by_yr = metrics.epochs || {};
+    let yrs = Object.keys(by_yr);
+
+    for (let i = 0; i < yrs.length; i++) {
+      let yr = yrs[i];
+      let em = by_yr[yr];
+      if (!em || em.skipped) continue;
+      if (Number.isFinite(em.spillover_pct) && em.spillover_pct > max_spill)
+        findings.push(`Optical core spillover at ${yr}: ${em.spillover_pct.toFixed(2)}% > ${max_spill}%`);
+      if (Number.isFinite(em.erasure_pct) && em.erasure_pct > max_erase)
+        findings.push(`Optical core erasure at ${yr}: ${em.erasure_pct.toFixed(2)}% > ${max_erase}%`);
+      if (Number.isFinite(em.grad_sharpness_ratio) && em.grad_sharpness_ratio < min_grad)
+        findings.push(`Optical gradient blur detected at ${yr}: sharpness_ratio=${em.grad_sharpness_ratio.toFixed(3)} < ${min_grad}`);
+      if (Number.isFinite(em.similarity_pct) && em.similarity_pct < min_sim)
+        findings.push(`Optical L1 similarity at ${yr}: ${em.similarity_pct.toFixed(2)}% < ${min_sim}%`);
+    }
+
+    //Return statement
+    return {
+      findings: findings,
+      metrics: metrics,
+      ok: findings.length === 0,
+    };
+  }
+
+  /**
+   * Computes L1 Bray-Curtis overlap similarity aggregated onto block_px x block_px blocks
+   * (e.g. 18 = 1.5-deg for de-blocked leaf layers, 36 = 3.0-deg for 5' downscaled shifting).
+   *
+   * @param {Float32Array} arg0_hol_slice
+   * @param {Float32Array} arg1_hyde_slice
+   * @param {Float32Array} arg2_la_slice
+   * @param {Float32Array} arg3_hyde_maxln
+   * @param {number} [arg4_block_px=18]
+   *
+   * @returns {{ l1_similarity_pct: number, sum_hol_km2: number, sum_hyde_km2: number }}
+   */
+  static computeBlockOverlapMetrics (arg0_hol_slice, arg1_hyde_slice, arg2_la_slice, arg3_hyde_maxln, arg4_block_px) {
+    //Convert from parameters
+    let hol = arg0_hol_slice;
+    let hyde = arg1_hyde_slice;
+    let la = arg2_la_slice;
+    let maxln = arg3_hyde_maxln;
+    let bp = (arg4_block_px !== undefined) ? arg4_block_px : 18;
+
+    //Declare local instance variables
+    let sum_abs = 0.0;
+    let sum_h = 0.0;
+    let sum_hy = 0.0;
+    let sum_y = 0.0;
+
+    for (let by = 0; by < 2160; by += bp) {
+      let y1 = Math.min(2160, by + bp);
+      for (let bx = 0; bx < 4320; bx += bp) {
+        let x1 = Math.min(4320, bx + bp);
+        let bh = 0.0;
+        let bla = 0.0;
+        let bml = 0.0;
+        let by_v = 0.0;
+
+        for (let y = by; y < y1; y++) {
+          let row = y*4320;
+          for (let x = bx; x < x1; x++) {
+            let i = row + x;
+            bla += la[i];
+            bml += maxln[i];
+            bh += hol[i];
+            if (Number.isFinite(hyde[i]) && hyde[i] > 0.0) by_v += hyde[i];
+          }
+        }
+
+        if (bla > 0.0 && bml > 0.0 && (bh > 0.0 || by_v > 0.0)) {
+          sum_abs += Math.abs(bh - by_v);
+          sum_hy += bh + by_v;
+          sum_h += bh;
+          sum_y += by_v;
+        }
+      }
+    }
+
+    //Return statement
+    return {
+      l1_similarity_pct: (sum_hy > 0.0) ? (100.0*(1.0 - sum_abs/sum_hy)) : 100.0,
+      sum_hol_km2: sum_h,
+      sum_hyde_km2: sum_y,
+    };
+  }
+
+  /**
+   * Maps (lat, lon) to canonical landmass ID (0=North America, 1=South America, 2=Eurasia, 3=Africa, 4=Oceania).
+   *
+   * @param {number} arg0_lat
+   * @param {number} arg1_lon
+   *
+   * @returns {number}
+   */
+  static computeLandmassId (arg0_lat, arg1_lon) {
+    //Convert from parameters
+    let lat = arg0_lat;
+    let lon = arg1_lon;
+
+    if (lon < -25.0) return (lat >= 12.0) ? 0 : 1;
+    if (lat < 36.0 && lon < 52.0 && !(lat > 12.0 && lon > 34.0)) return 3;
+    if (lat < -10.0 && lon > 110.0) return 4;
+
+    //Return statement
+    return 2;
+  }
+
+  /**
+   * Computes 5-landmass and 203-country national-total L1 Bray-Curtis similarity over HYDE core cells.
+   *
+   * @param {Float32Array} arg0_hol_slice
+   * @param {Float32Array} arg1_hyde_slice
+   * @param {Float32Array} arg2_la_slice
+   * @param {Float32Array} arg3_hyde_maxln
+   * @param {Uint16Array} arg4_hyde_iso
+   *
+   * @returns {{ country_l1_similarity_pct: number, landmass_l1_similarity_pct: number }}
+   */
+  static computeLandmassAndCountrySimilarity (arg0_hol_slice, arg1_hyde_slice, arg2_la_slice, arg3_hyde_maxln, arg4_hyde_iso) {
+    //Convert from parameters
+    let hol = arg0_hol_slice;
+    let hyde = arg1_hyde_slice;
+    let la = arg2_la_slice;
+    let maxln = arg3_hyde_maxln;
+    let iso = arg4_hyde_iso;
+
+    //Declare local instance variables
+    let c_hol = new Float64Array(2048);
+    let c_hyde = new Float64Array(2048);
+    let lm_hol = new Float64Array(5);
+    let lm_hyde = new Float64Array(5);
+
+    for (let y = 0; y < 2160; y++) {
+      let lat = 90.0 - (y + 0.5)/12.0;
+      let row = y*4320;
+      for (let x = 0; x < 4320; x++) {
+        let i = row + x;
+        if (la[i] <= 0.0 || maxln[i] <= 0.0) continue;
+        let hv = hol[i];
+        let yv = (Number.isFinite(hyde[i]) && hyde[i] > 0.0) ? hyde[i] : 0.0;
+        let m = this.computeLandmassId(lat, -180.0 + (x + 0.5)/12.0);
+        lm_hol[m] += hv;
+        lm_hyde[m] += yv;
+        let id = iso[i];
+        if (id > 0 && id < 2048) {
+          c_hol[id] += hv;
+          c_hyde[id] += yv;
+        }
+      }
+    }
+
+    let lm_abs = 0.0;
+    let lm_hy = 0.0;
+    for (let m = 0; m < 5; m++) {
+      lm_abs += Math.abs(lm_hol[m] - lm_hyde[m]);
+      lm_hy += lm_hol[m] + lm_hyde[m];
+    }
+
+    let c_abs = 0.0;
+    let c_hy = 0.0;
+    for (let id = 1; id < 2048; id++) {
+      if (c_hol[id] > 0.0 || c_hyde[id] > 0.0) {
+        c_abs += Math.abs(c_hol[id] - c_hyde[id]);
+        c_hy += c_hol[id] + c_hyde[id];
+      }
+    }
+
+    //Return statement
+    return {
+      country_l1_similarity_pct: (c_hy > 0.0) ? (100.0*(1.0 - c_abs/c_hy)) : 100.0,
+      landmass_l1_similarity_pct: (lm_hy > 0.0) ? (100.0*(1.0 - lm_abs/lm_hy)) : 100.0,
+    };
+  }
+
+  /**
+   * Computes pixel-level L1 Bray-Curtis overlap similarity, coverage IoU, spillover/erasure,
+   * cosine similarity, and Pearson r over M_overlap = (la > 0 && hyde_maxln > 0 && (H > 0 || Y > 0)).
    *
    * @param {Float32Array} arg0_hol_slice
    * @param {Float32Array} arg1_hyde_slice
    * @param {Float32Array} arg2_la_slice
    * @param {Float32Array} arg3_hyde_maxln
    *
-   * @returns {{ cosine_sim: number, global_ratio: number, l1_similarity_pct: number, n_overlap: number, pearson_r: number, sum_hol_overlap_km2: number, sum_hyde_overlap_km2: number }}
+   * @returns {Object}
    */
   static computeOverlapMetrics (arg0_hol_slice, arg1_hyde_slice, arg2_la_slice, arg3_hyde_maxln) {
     //Convert from parameters
@@ -32,15 +412,10 @@ class D_AuditHelpers {
     let maxln = arg3_hyde_maxln;
 
     //Declare local instance variables
-    let n = hol.length;
-    let n_ov = 0;
-    let sum_abs = 0.0;
-    let sum_h = 0.0;
-    let sum_h2 = 0.0;
-    let sum_hy = 0.0;
-    let sum_prod = 0.0;
-    let sum_y = 0.0;
-    let sum_y2 = 0.0;
+    let erase_005 = 0, inter_001 = 0, inter_005 = 0;
+    let n = hol.length, n_gt005 = 0, n_ov = 0;
+    let spill_005 = 0, union_001 = 0, union_005 = 0;
+    let sum_abs = 0.0, sum_h = 0.0, sum_h2 = 0.0, sum_hy = 0.0, sum_prod = 0.0, sum_y = 0.0, sum_y2 = 0.0;
 
     for (let i = 0; i < n; i++) {
       let hv = hol[i];
@@ -54,19 +429,24 @@ class D_AuditHelpers {
         sum_y2 += yv*yv;
         sum_prod += hv*yv;
         n_ov++;
+        let h1 = hv > 0.01, y1 = yv > 0.01;
+        if (h1 && y1) inter_001++;
+        if (h1 || y1) union_001++;
+        let h5 = hv > 0.05, y5 = yv > 0.05;
+        if (y5) n_gt005++;
+        if (h5 && y5) inter_005++;
+        if (h5 || y5) union_005++;
+        if (h5 && !y5) spill_005++;
+        if (y5 && !h5) erase_005++;
       }
     }
 
     if (n_ov === 0 || sum_hy <= 0.0) {
       //Return statement
       return {
-        cosine_sim: 1.0,
-        global_ratio: 1.0,
-        l1_similarity_pct: 100.0,
-        n_overlap: n_ov,
-        pearson_r: 1.0,
-        sum_hol_overlap_km2: sum_h,
-        sum_hyde_overlap_km2: sum_y,
+        cosine_sim: 1.0, coverage_iou_001_pct: 100.0, coverage_iou_005_pct: 100.0,
+        erasure_005_pct: 0.0, global_ratio: 1.0, l1_similarity_pct: 100.0, n_gt005: 0,
+        n_overlap: n_ov, pearson_r: 1.0, spillover_005_pct: 0.0, sum_hol_overlap_km2: sum_h, sum_hyde_overlap_km2: sum_y,
       };
     }
 
@@ -84,10 +464,15 @@ class D_AuditHelpers {
     //Return statement
     return {
       cosine_sim: cos_sim,
+      coverage_iou_001_pct: (union_001 > 0) ? (100.0*inter_001/union_001) : 100.0,
+      coverage_iou_005_pct: (union_005 > 0) ? (100.0*inter_005/union_005) : 100.0,
+      erasure_005_pct: (union_005 > 0) ? (100.0*erase_005/union_005) : 0.0,
       global_ratio: (sum_y > 0.0) ? (sum_h/sum_y) : 1.0,
       l1_similarity_pct: l1_sim,
+      n_gt005: n_gt005,
       n_overlap: n_ov,
       pearson_r: pearson_r,
+      spillover_005_pct: (union_005 > 0) ? (100.0*spill_005/union_005) : 0.0,
       sum_hol_overlap_km2: sum_h,
       sum_hyde_overlap_km2: sum_y,
     };
@@ -112,14 +497,10 @@ class D_AuditHelpers {
     let maxln = arg3_hyde_maxln;
 
     //Declare local instance variables
-    let b_hol = new Float64Array(64800);
-    let b_hyde = new Float64Array(64800);
-    let b_la = new Float64Array(64800);
-    let b_maxln = new Float64Array(64800);
-    let block_h = 180;
-    let block_px = 12;
-    let block_w = 360;
-    let grid_w = 4320;
+    let b_hol = new Float64Array(64800), b_hyde = new Float64Array(64800);
+    let b_la = new Float64Array(64800), b_maxln = new Float64Array(64800);
+    let blk_inter = 0, blk_spill = 0, blk_union = 0;
+    let block_h = 180, block_px = 12, block_w = 360, grid_w = 4320;
     let hol_edge_cnt = 0;
     let hol_edge_sum = 0.0;
     let hyde_edge_cnt = 0;
@@ -189,6 +570,10 @@ class D_AuditHelpers {
           sum_h += bh;
           sum_y += by_val;
           pop_blocks++;
+          let bh1 = bh > 0.01, by1 = by_val > 0.01;
+          if (bh1 && by1) blk_inter++;
+          if (bh1 || by1) blk_union++;
+          if (bh1 && !by1) blk_spill++;
         }
       }
     }
@@ -220,7 +605,9 @@ class D_AuditHelpers {
 
     //Return statement
     return {
+      block_coverage_iou_pct: (blk_union > 0) ? (100.0*blk_inter/blk_union) : 100.0,
       block_l1_similarity_pct: sim_pct,
+      block_spillover_pct: (blk_union > 0) ? (100.0*blk_spill/blk_union) : 0.0,
       block_sum_hol_km2: sum_h,
       block_sum_hyde_km2: sum_y,
       hol_mean_edge_seam: hol_seam,
@@ -312,13 +699,22 @@ class D_AuditHelpers {
     let core_nn_idx = LanduseHarmoniser.readUint32Bin(path.join(base_dir, "landuse", "2.intermediates", "core_nn_idx.u32"));
     let ext_forest = LanduseHarmoniser.readUint8Bin(path.join(base_dir, "landuse", "2.intermediates", "extended_forest_modern.u8"));
     let ext_iso = LanduseHarmoniser.readUint16Bin(path.join(base_dir, "landuse", "2.intermediates", "extended_iso.u16"));
+    let ghsl_pop_2025 = GeoGridUtils.readFloat32Bin(path.join(base_dir, "landuse", "2.intermediates", "ghsl_pop_2025.f32"));
     let hol_years = GeoGridUtils.getLanduseTimestepYears(cfg);
     let hyde35_years = LanduseHarmoniser.getHyde35Years();
+    let hyde_iso = LanduseHarmoniser.readUint16Bin(path.join(base_dir, "landuse", "2.intermediates", "hyde_iso.u16"));
     let hyde_maxln = GeoGridUtils.readFloat32Bin(path.join(base_dir, "landuse", "2.intermediates", "hyde_maxln.f32"));
+    let la2025 = GeoGridUtils.readFloat32Bin(path.join(base_dir, "landuse", "2.intermediates", "hollinger_land_2025.f32"));
     let nc_la = await NetCDF4Writer.openRead(path.resolve(base_dir, cfg.sources.landarea_nc_rel));
     let la_years = Array.from(nc_la.getValue("time")).map(Number);
     let sids_dossier = {};
     let sids_map = LanduseHarmoniser.buildSidsPixelMap(cfg);
+    let sids_has_inhabited = new Uint8Array(sids_map.regions.length);
+    for (let i = 0; i < sids_map.pixel_sids_idx.length; i++) {
+      let sid = sids_map.pixel_sids_idx[i];
+      if (sid >= 0 && ext_iso[i] === sids_map.regions[sid].iso_num && la2025[i] > 0.0 && ghsl_pop_2025[i] >= 1.0)
+        sids_has_inhabited[sid] = 1;
+    }
     let subnat_path = path.join(base_dir, "landuse", "1.raw_data", "subnational_irrigation_rice_sids.json");
 
     if (fs.existsSync(subnat_path)) {
@@ -350,13 +746,17 @@ class D_AuditHelpers {
       ext_forest: ext_forest,
       ext_iso: ext_iso,
       getLandAreaSlice: getLandAreaSlice,
+      ghsl_pop_2025: ghsl_pop_2025,
       hol_years: hol_years,
       hyde35_years: hyde35_years,
+      hyde_iso: hyde_iso,
       hyde_maxln: hyde_maxln,
+      la2025: la2025,
       la_cache: la_cache,
       la_years: la_years,
       nc_la: nc_la,
       sids_dossier: sids_dossier,
+      sids_has_inhabited: sids_has_inhabited,
       sids_map: sids_map,
     };
   }

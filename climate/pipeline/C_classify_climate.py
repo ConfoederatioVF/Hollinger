@@ -746,6 +746,7 @@ def open_climate_outputs(
   lon: np.ndarray,
   cell_area: np.ndarray,
   active_keys: tuple[str, ...],
+  tmp_suffix: str = "",
 ) -> dict:
   """Opens requested CF-1.8 NetCDF-4 datasets for slice-by-slice writing."""
   enc = cfg["encoding"]
@@ -778,7 +779,8 @@ def open_climate_outputs(
     classes = sub_cfg["classes"]
     flag_values = [int(c["id"]) for c in classes]
     flag_meanings = " ".join(c["code"] for c in classes)
-    nc_path = paths["exports_dir"] / sub_cfg["nc_filename"]
+    final_path = paths["exports_dir"] / sub_cfg["nc_filename"]
+    nc_path = final_path.with_name(f"{sub_cfg['nc_filename']}{tmp_suffix}") if tmp_suffix else final_path
     ds, var = hc.create_categorical_netcdf4(
       nc_path=nc_path,
       var_name=sub_cfg["var_name"],
@@ -798,7 +800,7 @@ def open_climate_outputs(
       chunk_shape=chunk_shape,
       complevel=complevel,
     )
-    out_handles[key] = {"ds": ds, "var": var}
+    out_handles[key] = {"ds": ds, "var": var, "tmp_path": nc_path, "final_path": final_path}
   return out_handles
 
 
@@ -806,6 +808,7 @@ def main() -> None:
   all_keys = ("koeppen_geiger", "trewartha", "holdridge_lifezones")
   parser = argparse.ArgumentParser(description="Classify Hollinger climate indicators.")
   parser.add_argument("--only", type=str, default="", help="Comma-separated target keys (default: all 3)")
+  parser.add_argument("--force", action="store_true", help="Recompute all timesteps even if GeoPNGs exist")
   args = parser.parse_args()
   if args.only.strip():
     req = [k.strip() for k in args.only.split(",") if k.strip()]
@@ -834,30 +837,64 @@ def main() -> None:
   with nc.Dataset(str(paths["exports_dir"] / "landarea.nc"), "r") as ds_land:
     land_years = list(np.asarray(ds_land.variables["time"][:], dtype=np.int32).tolist())
     if land_years != years:
-      raise ValueError("landarea.nc time axis does not match canonical 218 timesteps")
+      raise ValueError(f"landarea.nc time axis does not match canonical {len(years)} timesteps")
 
-  print(f"=== Step C: Classifying {active_keys} ({len(years)} timesteps) with {n_workers} worker processes ===", flush=True)
-  done = 0
-  with concurrent.futures.ProcessPoolExecutor(
-    max_workers=n_workers,
-    initializer=_init_worker,
-    initargs=(str(shards_dir), active_keys),
-  ) as pool:
-    for ti, y, dt in pool.map(_process_timestep, list(enumerate(years))):
-      done += 1
-      if done % 20 == 0 or done == 1 or done == len(years):
-        print(f"  [{done:3d}/{len(years)}] year={y:6d} ({dt:.2f}s/step)", flush=True)
+  todo = []
+  for ti, y in enumerate(years):
+    if args.force or any(not (rasters_dir / f"{cfg[k]['geopng_prefix']}{y}.png").exists() for k in active_keys):
+      todo.append((ti, y))
+
+  if todo:
+    print(f"=== Step C: Classifying {active_keys} ({len(todo)}/{len(years)} timesteps) with {min(n_workers, len(todo))} worker process(es) ===", flush=True)
+    done = 0
+    with concurrent.futures.ProcessPoolExecutor(
+      max_workers=min(n_workers, len(todo)),
+      initializer=_init_worker,
+      initargs=(str(shards_dir), active_keys),
+    ) as pool:
+      for ti, y, dt in pool.map(_process_timestep, todo):
+        done += 1
+        if done % 20 == 0 or done == 1 or done == len(todo):
+          print(f"  [{done:3d}/{len(todo)}] year={y:6d} ({dt:.2f}s/step)", flush=True)
+  else:
+    print(f"=== Step C: All {len(years)} GeoPNGs already present for {active_keys}; reusing existing data (--force to recompute) ===", flush=True)
 
   print(f"=== Step C: Assembling {len(active_keys)} compressed CF-1.8 NetCDF-4 dataset(s) ===", flush=True)
-  handles = open_climate_outputs(cfg, paths, years, lat_5m, lon_5m, cell_area, active_keys)
+  old_handles = {}
+  for key in active_keys:
+    old_nc = paths["exports_dir"] / cfg[key]["nc_filename"]
+    if old_nc.exists():
+      ds_old = nc.Dataset(str(old_nc), "r")
+      old_handles[key] = {
+        "ds": ds_old,
+        "years": list(np.asarray(ds_old.variables["time"][:], dtype=np.int32).tolist()),
+        "var": ds_old.variables[cfg[key]["var_name"]],
+      }
+
+  handles = open_climate_outputs(cfg, paths, years, lat_5m, lon_5m, cell_area, active_keys, tmp_suffix=".tmp")
   try:
-    for ti in range(len(years)):
-      stack = np.load(shards_dir / f"t_{ti:03d}.npy")
-      for ki, key in enumerate(active_keys):
-        handles[key]["var"][ti, :, :] = stack[ki]
+    for ti, y in enumerate(years):
+      shard_path = shards_dir / f"t_{ti:03d}.npy"
+      if shard_path.exists():
+        stack = np.load(shard_path)
+        for ki, key in enumerate(active_keys):
+          handles[key]["var"][ti, :, :] = stack[ki]
+      else:
+        for key in active_keys:
+          oh = old_handles.get(key)
+          if oh is not None and ti < len(oh["years"]) and oh["years"][ti] == y:
+            handles[key]["var"][ti, :, :] = np.asarray(oh["var"][ti, :, :], dtype=np.uint8)
+          else:
+            png = rasters_dir / f"{cfg[key]['geopng_prefix']}{y}.png"
+            handles[key]["var"][ti, :, :] = hc.decode_uint32_geopng(png).astype(np.uint8)
   finally:
+    for oh in old_handles.values():
+      oh["ds"].close()
     for h_obj in handles.values():
       h_obj["ds"].close()
+
+  for h_obj in handles.values():
+    os.replace(str(h_obj["tmp_path"]), str(h_obj["final_path"]))
 
   shutil.rmtree(shards_dir, ignore_errors=True)
   print(f"=== Step C complete in {time.time() - t_start:.1f}s ===", flush=True)
