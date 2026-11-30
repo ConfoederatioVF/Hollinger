@@ -248,10 +248,15 @@ class F_AuditOpticalQA {
     let ghs_pop = GeoGridUtils.decodeFloat32GeoPNG(ghs_png_path).data;
     let holl_2025 = cached_slices[2025];
     let holl_2026 = cached_slices[2026];
+    let changed_cells_2025_2026 = 0;
     let max_abs_diff_2025_2026 = 0.0;
+    let min_diff_2026_minus_2025 = 0.0;
     for (let k = 0; k < holl_2025.length; k++) {
-      let d26 = Math.abs(holl_2026[k] - holl_2025[k]);
-      if (d26 > max_abs_diff_2025_2026) max_abs_diff_2025_2026 = d26;
+      let sdiff = holl_2026[k] - holl_2025[k];
+      let adiff = Math.abs(sdiff);
+      if (adiff > 1e-4) changed_cells_2025_2026++;
+      if (adiff > max_abs_diff_2025_2026) max_abs_diff_2025_2026 = adiff;
+      if (sdiff < min_diff_2026_minus_2025) min_diff_2026_minus_2025 = sdiff;
     }
 
     let evalGhsOverlap = (arg0_row_shift) => {
@@ -533,8 +538,10 @@ class F_AuditOpticalQA {
       },
       ghs_vs_hyde_vs_hollinger_aligned_1row: evalGhsOverlap(1),
       ghs_vs_hyde_vs_hollinger_raw: evalGhsOverlap(0),
-      max_abs_diff_2025_2026: max_abs_diff_2025_2026,
+      changed_cells_2025_2026: changed_cells_2025_2026,
+      max_abs_diff_2025_2026: Number(max_abs_diff_2025_2026.toFixed(6)),
       max_geopng_netcdf_roundtrip_err: max_roundtrip_err,
+      min_diff_2026_minus_2025: Number(min_diff_2026_minus_2025.toFixed(6)),
       nan_or_inf_cells: nan_count,
       netcdf_shape: shape,
       nl_polders_fidelity: {
@@ -726,11 +733,13 @@ class F_AuditOpticalQA {
       max_roundtrip_err === 0.0 &&
       nan_count === 0 &&
       out_of_bounds === 0 &&
-      max_abs_diff_2025_2026 === 0.0
+      min_diff_2026_minus_2025 >= -1e-4 &&
+      changed_cells_2025_2026 > 0 &&
+      changed_cells_2025_2026 < 5000
     );
     console.log("[F_audit] Saved global_ghs_vs_hyde_vs_hollinger.png, regional_audit_panels.png, paleo_topology_audit.png, user_9_issues_audit.png, drained_lakes_audit.png, bohai_tulare_nl_audit.png, nl_polders_audit.png & agassiz_ojibway_audit.png.");
     if (!invariants_ok || lake_failures > 0 || bohai_failures > 0 || !nl_ok || !nl_polders_ok || !oj_ok || !agassiz_straight_ok) {
-      console.error(`[F_audit] FAILED QA checks! invariants_ok=${invariants_ok}, shape0=${shape[0]}, roundtrip=${max_roundtrip_err}, nan=${nan_count}, oob=${out_of_bounds}, diff2526=${max_abs_diff_2025_2026}, lake_failures=${lake_failures}, bohai_failures=${bohai_failures}, nl_ok=${nl_ok}, nl_polders_ok=${nl_polders_ok}, oj_ok=${oj_ok}, agassiz_straight_ok=${agassiz_straight_ok}`);
+      console.error(`[F_audit] FAILED QA checks! invariants_ok=${invariants_ok}, shape0=${shape[0]}, roundtrip=${max_roundtrip_err}, nan=${nan_count}, oob=${out_of_bounds}, changed2526=${changed_cells_2025_2026}, minDiff2526=${min_diff_2026_minus_2025}, lake_failures=${lake_failures}, bohai_failures=${bohai_failures}, nl_ok=${nl_ok}, nl_polders_ok=${nl_polders_ok}, oj_ok=${oj_ok}, agassiz_straight_ok=${agassiz_straight_ok}`);
       process.exit(1);
     }
   }

@@ -7,13 +7,14 @@
     hyde35_rel_dir: "../landuse_HYDE3.5",
     hyde_meta_rel_dir: "../metadata_HYDE/general_files",
     ghsl_pop_geotiffs_rel_dir: "../population_GHSL/population_rasters/1.geotiffs",
+    ghsl_pop_e2030_url: "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL/GHS_POP_GLOBE_R2023A/GHS_POP_E2030_GLOBE_R2023A_4326_30ss/V1-0/GHS_POP_E2030_GLOBE_R2023A_4326_30ss_V1_0.zip",
     ghsl_urban_rasters_rel_dir: "../population_GHSL/urban_area_rasters",
     gapminder_pop_csv_rel_path: "../population_Gapminder/pop-gmv6-with-pre-1800-series 2022-10-20.xlsx - Data-pop-for-countries.csv",
   },
 
   coastal_and_island_fusion: {
     ghsl_pop_scale_factor: 64.0,
-    ghsl_epochs: [1975, 1980, 1985, 1990, 1995, 2000, 2005, 2010, 2015, 2020, 2025],
+    ghsl_epochs: [1975, 1980, 1985, 1990, 1995, 2000, 2005, 2010, 2015, 2020, 2025, 2030],
     island_min_land_area_km2: 0.25,
     coastal_immediate_px: 1.5,
     coastal_fringe_px: 3.0,

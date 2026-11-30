@@ -260,8 +260,180 @@ def extract_ccsm3_climatologies(cfg: dict, years: list[int], raw_trace_dir: Path
   }
 
 
+def _download_cached(url: str, dst: Path, min_bytes: int = 10_000_000) -> Path:
+  """Downloads a file atomically via .part -> move when missing or below min_bytes."""
+  dst.parent.mkdir(parents=True, exist_ok=True)
+  if dst.exists() and dst.stat().st_size >= min_bytes:
+    print(f"  [Cache] Using {dst.name} ({dst.stat().st_size / 1e6:.1f} MB)", flush=True)
+    return dst
+  tmp = dst.with_name(f"{dst.name}.part")
+  print(f"  [Download] {url} -> {dst.name} ...", flush=True)
+  t0 = time.time()
+  req = urllib.request.Request(url, headers={"User-Agent": "curl/8.4.0"})
+  with urllib.request.urlopen(req, timeout=180) as resp, open(tmp, "wb") as fout:
+    while True:
+      chunk = resp.read(4 * 1024 * 1024)
+      if not chunk:
+        break
+      fout.write(chunk)
+  if tmp.stat().st_size < min_bytes:
+    raise RuntimeError(f"Downloaded file {dst.name} too small ({tmp.stat().st_size} bytes)")
+  shutil.move(str(tmp), str(dst))
+  print(f"  [Download] Saved {dst.name} ({dst.stat().st_size / 1e6:.1f} MB) in {time.time() - t0:.1f}s", flush=True)
+  return dst
+
+
+def ensure_noaa_2026_sources(cfg: dict, cpc_dir: Path) -> dict[str, Path]:
+  """Ensures all 7 NOAA PSL 2026 & 1991-2020 reference NetCDF files are cached locally."""
+  src = cfg["sources"]
+  specs = [
+    ("tmax_2026", "cpc_tmax_2026_url", "tmax.2026.nc", 20_000_000),
+    ("tmin_2026", "cpc_tmin_2026_url", "tmin.2026.nc", 20_000_000),
+    ("precip_2026", "cpc_precip_2026_url", "precip.2026.nc", 20_000_000),
+    ("tmax_ltm", "cpc_tmax_ltm_url", "tmax.day.ltm.1991-2020.nc", 100_000_000),
+    ("tmin_ltm", "cpc_tmin_ltm_url", "tmin.day.ltm.1991-2020.nc", 100_000_000),
+    ("precip_ltm", "cpc_precip_ltm_url", "precip.day.1991-2020.ltm.nc", 100_000_000),
+    ("ghcncams", "ghcncams_air_url", "ghcncams_air.mon.mean.nc", 50_000_000),
+  ]
+  return {k: _download_cached(str(src[cfg_key]), cpc_dir / fname, min_bytes=mb) for k, cfg_key, fname, mb in specs}
+
+
+def _align_halfdeg_to_cru(arr: np.ndarray, src_lat: np.ndarray, src_lon: np.ndarray, cru_lat: np.ndarray, cru_lon: np.ndarray) -> np.ndarray:
+  """Aligns a 0.5-deg (..., lat, lon) grid to CRU (N->S 89.75..-89.75, lon -179.75..179.75)."""
+  flip_lat = bool(src_lat[0] < src_lat[-1])
+  lat_aligned = src_lat[::-1] if flip_lat else src_lat
+  lon_w = np.where(src_lon >= 180.0, src_lon - 360.0, src_lon)
+  lon_order = np.argsort(lon_w)
+  lon_aligned = lon_w[lon_order]
+  if not np.allclose(lat_aligned, cru_lat, atol=1e-3) or not np.allclose(lon_aligned, cru_lon, atol=1e-3):
+    raise ValueError("0.5-deg source grid does not align with CRU grid")
+  out = arr[..., ::-1, :] if flip_lat else arr
+  return out[..., lon_order]
+
+
+def build_observed_2026_cru_slice(
+  cfg: dict,
+  cpc_dir: Path,
+  cru_lat: np.ndarray,
+  cru_lon: np.ndarray,
+  valid_land: np.ndarray,
+  t_cru_91_20: np.ndarray,
+  p_cru_91_20: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+  """Constructs 2026 Jan-Nov observed monthly T/P on the CRU 0.5-deg grid (Dec left NaN)."""
+  files = ensure_noaa_2026_sources(cfg, cpc_dir)
+  t_2026 = np.full((12, len(cru_lat), len(cru_lon)), np.nan, dtype=np.float32)
+  p_2026 = np.full((12, len(cru_lat), len(cru_lon)), np.nan, dtype=np.float32)
+
+  # 1. GHCN-CAMS monthly anomalies (Jan..Oct 2026 vs 1991-2020) for Arctic/island temperature gap-filling
+  dt_ghcn: dict[int, np.ndarray] = {}
+  with nc.Dataset(str(files["ghcncams"]), "r") as ds_g:
+    g_lat = np.asarray(ds_g.variables["lat"][:], dtype=np.float64)
+    g_lon = np.asarray(ds_g.variables["lon"][:], dtype=np.float64)
+    gt = ds_g.variables["time"]
+    g_dates = nc.num2date(gt[:], gt.units, calendar=getattr(gt, "calendar", "standard"))
+    g_yrs = np.asarray([int(d.year) for d in g_dates], dtype=np.int32)
+    g_mos = np.asarray([int(d.month) for d in g_dates], dtype=np.int32)
+    air_raw = np.ma.filled(ds_g.variables["air"][:], np.nan).astype(np.float32)
+    air_raw = np.where(np.isfinite(air_raw) & (air_raw > 100.0) & (air_raw < 400.0), air_raw, np.nan)
+    air_aligned = _align_halfdeg_to_cru(air_raw, g_lat, g_lon, cru_lat, cru_lon)
+    for m in range(1, 13):
+      m_base = (g_yrs >= 1991) & (g_yrs <= 2020) & (g_mos == m)
+      m_2026 = np.where((g_yrs == 2026) & (g_mos == m))[0]
+      if len(m_2026) == 1 and np.any(m_base):
+        with np.errstate(all="ignore"):
+          base_m = np.nanmean(air_aligned[m_base], axis=0)
+        obs_m = air_aligned[int(m_2026[0])]
+        dt_m = np.clip(obs_m - base_m, -15.0, 15.0)
+        dt_ghcn[m] = np.where(np.isfinite(dt_m), dt_m, np.nan).astype(np.float32)
+
+  # 2. NOAA CPC Global Unified daily Tmax/Tmin/Precip (1 Jan - latest Nov 2026 vs matched DOY 1991-2020 LTM)
+  with (
+    nc.Dataset(str(files["tmax_2026"]), "r") as ds_tx,
+    nc.Dataset(str(files["tmin_2026"]), "r") as ds_tn,
+    nc.Dataset(str(files["precip_2026"]), "r") as ds_pr,
+    nc.Dataset(str(files["tmax_ltm"]), "r") as ds_txl,
+    nc.Dataset(str(files["tmin_ltm"]), "r") as ds_tnl,
+    nc.Dataset(str(files["precip_ltm"]), "r") as ds_prl,
+  ):
+    t_lat = np.asarray(ds_tx.variables["lat"][:], dtype=np.float64)
+    t_lon = np.asarray(ds_tx.variables["lon"][:], dtype=np.float64)
+    p_lat = np.asarray(ds_pr.variables["lat"][:], dtype=np.float64)
+    p_lon = np.asarray(ds_pr.variables["lon"][:], dtype=np.float64)
+
+    def _md_list(v_time) -> list[tuple[int, int]]:
+      ds_dt = nc.num2date(v_time[:], v_time.units, calendar=getattr(v_time, "calendar", "standard"))
+      return [(int(d.month), int(d.day)) for d in ds_dt]
+
+    md_t26 = _md_list(ds_tx.variables["time"])
+    md_tl = _md_list(ds_txl.variables["time"])
+    md_p26 = _md_list(ds_pr.variables["time"])
+    md_pl = _md_list(ds_prl.variables["time"])
+    tl_lookup = {md: i for i, md in enumerate(md_tl)}
+    pl_lookup = {md: i for i, md in enumerate(md_pl)}
+
+    mean_dt_list = []
+    med_rp_list = []
+    months_covered = []
+
+    for m in range(1, 13):
+      obs_idx_t = [i for i, (mo, dy) in enumerate(md_t26) if mo == m and (mo, dy) in tl_lookup]
+      obs_idx_p = [i for i, (mo, dy) in enumerate(md_p26) if mo == m and (mo, dy) in pl_lookup]
+      if not obs_idx_t or not obs_idx_p:
+        continue
+      ltm_idx_t = [tl_lookup[md_t26[i]] for i in obs_idx_t]
+      ltm_idx_p = [pl_lookup[md_p26[i]] for i in obs_idx_p]
+      months_covered.append(m)
+
+      min_days_t = max(1, (len(obs_idx_t) + 1) // 2)
+      min_days_p = max(1, (len(obs_idx_p) + 1) // 2)
+
+      tx26 = np.ma.filled(ds_tx.variables["tmax"][obs_idx_t], np.nan).astype(np.float32)
+      tn26 = np.ma.filled(ds_tn.variables["tmin"][obs_idx_t], np.nan).astype(np.float32)
+      txl = np.ma.filled(ds_txl.variables["tmax"][ltm_idx_t], np.nan).astype(np.float32)
+      tnl = np.ma.filled(ds_tnl.variables["tmin"][ltm_idx_t], np.nan).astype(np.float32)
+
+      tx26 = _align_halfdeg_to_cru(np.where(np.isfinite(tx26) & (np.abs(tx26) < 100.0), tx26, np.nan), t_lat, t_lon, cru_lat, cru_lon)
+      tn26 = _align_halfdeg_to_cru(np.where(np.isfinite(tn26) & (np.abs(tn26) < 100.0), tn26, np.nan), t_lat, t_lon, cru_lat, cru_lon)
+      txl = _align_halfdeg_to_cru(np.where(np.isfinite(txl) & (np.abs(txl) < 100.0), txl, np.nan), t_lat, t_lon, cru_lat, cru_lon)
+      tnl = _align_halfdeg_to_cru(np.where(np.isfinite(tnl) & (np.abs(tnl) < 100.0), tnl, np.nan), t_lat, t_lon, cru_lat, cru_lon)
+
+      n_vt = np.minimum(np.isfinite(tx26).sum(axis=0), np.isfinite(tn26).sum(axis=0))
+      with np.errstate(all="ignore"):
+        t_obs = 0.5 * (np.nanmean(tx26, axis=0) + np.nanmean(tn26, axis=0))
+        t_ltm = 0.5 * (np.nanmean(txl, axis=0) + np.nanmean(tnl, axis=0))
+      dt_cpc = np.where((n_vt >= min_days_t) & np.isfinite(t_obs) & np.isfinite(t_ltm), np.clip(t_obs - t_ltm, -15.0, 15.0), np.nan)
+      if m in dt_ghcn:
+        dt_cpc = np.where(np.isfinite(dt_cpc), dt_cpc, dt_ghcn[m])
+      v_dt = np.isfinite(dt_cpc)
+      dt_filled = inpaint_periodic_2d(np.where(v_dt, dt_cpc, 0.0).astype(np.float32), v_dt, n_smooth=6)
+      t_2026[m - 1] = np.where(valid_land, t_cru_91_20[m - 1] + dt_filled, np.nan)
+      mean_dt_list.append(float(np.mean(dt_filled[valid_land])))
+
+      p26 = np.ma.filled(ds_pr.variables["precip"][obs_idx_p], np.nan).astype(np.float32)
+      pltm = np.ma.filled(ds_prl.variables["precip"][ltm_idx_p], np.nan).astype(np.float32)
+      p26 = _align_halfdeg_to_cru(np.where(np.isfinite(p26) & (p26 >= 0.0) & (p26 < 2000.0), p26, np.nan), p_lat, p_lon, cru_lat, cru_lon)
+      pltm = _align_halfdeg_to_cru(np.where(np.isfinite(pltm) & (pltm >= 0.0) & (pltm < 2000.0), pltm, np.nan), p_lat, p_lon, cru_lat, cru_lon)
+      n_vp = np.isfinite(p26).sum(axis=0)
+      with np.errstate(all="ignore"):
+        p_obs = np.nansum(p26, axis=0)
+        p_ltm = np.nansum(pltm, axis=0)
+      rp_cpc = np.where(n_vp >= min_days_p, np.clip((p_obs + 1.0) / (p_ltm + 1.0), 0.05, 5.0), np.nan)
+      v_rp = np.isfinite(rp_cpc)
+      rp_filled = inpaint_periodic_2d(np.where(v_rp, rp_cpc, 1.0).astype(np.float32), v_rp, n_smooth=6)
+      p_2026[m - 1] = np.where(valid_land, np.maximum(0.0, p_cru_91_20[m - 1] * rp_filled), np.nan)
+      med_rp_list.append(float(np.median(rp_filled[valid_land])))
+
+  print(
+    f"  [NOAA 2026] Ingested months={months_covered} ({len(md_t26)} daily T / {len(md_p26)} daily P days); "
+    f"global CRU-land mean dT vs 1991-2020 = {np.mean(mean_dt_list):+.3f} C, median rP = {np.median(med_rp_list):.3f}",
+    flush=True,
+  )
+  return t_2026, p_2026
+
+
 def extract_cru_climatologies(cfg: dict, years: list[int], raw_cru_dir: Path, out_npz: Path) -> dict:
-  """Extracts 30-yr centred monthly CRU TS 4.10 climatologies (1900..2026) + 1970-2000 & 1960-1990 normals."""
+  """Extracts 30-yr centred monthly CRU TS 4.10 + observed 2026 NOAA CPC/GHCN-CAMS climatologies (1900..2026)."""
   ds_cfg = cfg["downscaling"]
   hw = int(ds_cfg["modern_window_half_yrs"])
   wc_s, wc_e = int(ds_cfg["worldclim_ref_start"]), int(ds_cfg["worldclim_ref_end"])
@@ -294,6 +466,24 @@ def extract_cru_climatologies(cfg: dict, years: list[int], raw_cru_dir: Path, ou
   t_raw = t_raw.reshape(n_cru_yrs, 12, nlat, nlon)
   p_raw = p_raw.reshape(n_cru_yrs, 12, nlat, nlon)
   valid_land = np.isfinite(t_raw[0, 0]) & np.isfinite(p_raw[0, 0])
+
+  if max(cru_years) >= 2026 and int(cru_all_yrs[-1]) == 2025:
+    m_91_20 = (cru_all_yrs >= 1991) & (cru_all_yrs <= 2020)
+    with np.errstate(all="ignore"):
+      t_cru_91_20 = np.nanmean(t_raw[m_91_20], axis=0).astype(np.float32)
+      p_cru_91_20 = np.maximum(0.0, np.nanmean(p_raw[m_91_20], axis=0)).astype(np.float32)
+    t_2026, p_2026 = build_observed_2026_cru_slice(
+      cfg,
+      raw_cru_dir.parent / "cpc_2026",
+      lat,
+      lon,
+      valid_land,
+      t_cru_91_20,
+      p_cru_91_20,
+    )
+    t_raw = np.concatenate([t_raw, t_2026[None, ...]], axis=0)
+    p_raw = np.concatenate([p_raw, p_2026[None, ...]], axis=0)
+    cru_all_yrs = np.append(cru_all_yrs, np.int32(2026))
 
   def window_mean_and_fill(arr: np.ndarray, mask_yrs: np.ndarray) -> np.ndarray:
     with np.errstate(all="ignore"):

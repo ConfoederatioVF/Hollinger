@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import csv
 import json
+import os
+import shutil
 import sys
 import time
+import urllib.request
+import zipfile
 from pathlib import Path
+
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", str(2**32))
+import cv2
 
 import netCDF4 as nc
 import numpy as np
@@ -77,6 +84,100 @@ def build_hyde_time_mapping(hollinger_years: list[int], hyde_years: list[int]) -
       w = float(y - y0) / float(y1 - y0)
       mapping.append({"year": int(y), "idx0": int(i0), "idx1": int(i1), "weight": w})
   return mapping
+
+
+def load_or_build_ghsl_e2030_5m(
+  cfg: dict,
+  raw_dir: Path,
+  inter_dir: Path,
+  ghsl_pop_dir: Path,
+) -> np.ndarray:
+  """Downloads & aggregates JRC GHS-POP R2023A E2030 (30ss) onto exact 5' (2160, 4320) person counts."""
+  cache_npy = inter_dir / "ghsl_pop_e2030_5m.npy"
+  if cache_npy.exists():
+    arr = np.load(cache_npy)
+    if arr.shape == (2160, 4320):
+      print(f"  [Cache] Loaded {cache_npy.name} (sum={float(arr.sum()) / 1e9:.3f}B)")
+      return arr.astype(np.float32, copy=False)
+
+  url = str(cfg["sources"]["ghsl_pop_e2030_url"])
+  zip_path = raw_dir / "GHS_POP_E2030_GLOBE_R2023A_4326_30ss_V1_0.zip"
+  if not zip_path.exists() or zip_path.stat().st_size < 100_000_000:
+    part_path = zip_path.with_name(f"{zip_path.name}.part")
+    print(f"  [Download] {url} -> {zip_path.name} ...", flush=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "curl/8.4.0"})
+    with urllib.request.urlopen(req, timeout=240) as resp, open(part_path, "wb") as fout:
+      while True:
+        chunk = resp.read(4 * 1024 * 1024)
+        if not chunk:
+          break
+        fout.write(chunk)
+    shutil.move(str(part_path), str(zip_path))
+
+  tmp_dir = raw_dir / "_e2030_tmp"
+  if tmp_dir.exists():
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+  tmp_dir.mkdir(parents=True, exist_ok=True)
+  try:
+    with zipfile.ZipFile(str(zip_path), "r") as zf:
+      tif_names = [n for n in zf.namelist() if n.lower().endswith(".tif")]
+      if not tif_names:
+        raise FileNotFoundError(f"No .tif found in {zip_path}")
+      tif_member = tif_names[0]
+      zf.extract(tif_member, str(tmp_dir))
+      tif_path = tmp_dir / tif_member
+
+    with tifffile.TiffFile(str(tif_path)) as tf:
+      page = tf.pages[0]
+      src_h, src_w = page.shape[:2]
+      scale_tag = page.tags[33550].value
+      tie_tag = page.tags[33922].value
+      dx, dy = float(scale_tag[0]), float(scale_tag[1])
+      lon_left, lat_top = float(tie_tag[3]), float(tie_tag[4])
+
+    raw = cv2.imread(str(tif_path), cv2.IMREAD_UNCHANGED)
+    if raw is None or raw.shape != (src_h, src_w):
+      raise RuntimeError(f"cv2 failed to read GHSL E2030 GeoTIFF {tif_path}")
+
+    print(f"  [GHSL E2030] shape={raw.shape}, lat_top={lat_top:.6f}, lon_left={lon_left:.6f}, dx={dx:.8f}, dy={dy:.8f}", flush=True)
+    col_centres = lon_left + (np.arange(src_w, dtype=np.float64) + 0.5) * dx
+    valid_cols = (col_centres >= -180.0) & (col_centres < 180.0)
+    n_valid_cols = int(valid_cols.sum())
+    if n_valid_cols != 43200:
+      raise ValueError(f"Expected 43200 columns in [-180, 180), got {n_valid_cols} (src_w={src_w})")
+
+    row_centres = lat_top - (np.arange(src_h, dtype=np.float64) + 0.5) * dy
+    r_5m = np.floor((90.0 - row_centres) / (180.0 / 2160.0)).astype(np.int32)
+    valid_rows = (r_5m >= 0) & (r_5m < 2160)
+
+    out_5m = np.zeros((2160, 4320), dtype=np.float64)
+    block = 1000
+    for r0 in range(0, src_h, block):
+      r1 = min(src_h, r0 + block)
+      sub = np.asarray(raw[r0:r1][:, valid_cols], dtype=np.float64)
+      sub = np.where(np.isfinite(sub) & (sub > 0.0) & (sub < 1e8), sub, 0.0)
+      col_sum = sub.reshape(r1 - r0, 4320, 10).sum(axis=2, dtype=np.float64)
+      vr = valid_rows[r0:r1]
+      if np.any(vr):
+        np.add.at(out_5m, r_5m[r0:r1][vr], col_sum[vr])
+
+    del raw
+  finally:
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+
+  out_f32 = out_5m.astype(np.float32)
+  gsum = float(out_f32.sum())
+  ref_raw = tifffile.imread(str(ghsl_pop_dir / "GHS_POP_E2025.tif"))
+  ref_25 = np.where(np.isfinite(ref_raw) & (ref_raw > 0.0), ref_raw, 0.0).astype(np.float32) * float(cfg["coastal_and_island_fusion"]["ghsl_pop_scale_factor"])
+  corr = float(np.corrcoef(out_f32.ravel(), ref_25.ravel())[0, 1])
+  print(f"  [GHSL E2030] Aggregated global sum={gsum / 1e9:.3f}B, r(E2030, E2025)={corr:.5f}", flush=True)
+  if not (7.8e9 <= gsum <= 9.2e9):
+    raise RuntimeError(f"GHSL E2030 global sum {gsum} outside expected [7.8B, 9.2B]")
+  if corr < 0.95:
+    raise RuntimeError(f"GHSL E2030 correlation with E2025 unexpectedly low: {corr:.5f}")
+
+  np.save(cache_npy, out_f32)
+  return out_f32
 
 
 def main() -> None:
@@ -206,19 +307,24 @@ def main() -> None:
   ghsl_pop_stack = np.zeros((n_ep, 2160, 4320), dtype=np.float32)
   ghsl_urb_stack = np.zeros((n_ep, 2160, 4320), dtype=bool)
   for ei, ep_yr in enumerate(ghsl_epochs):
-    tif_path = ghsl_pop_dir / f"GHS_POP_E{int(ep_yr)}.tif"
-    raw_g = tifffile.imread(str(tif_path))
-    if raw_g.shape == (2138, 4320):
-      # E1975.tif starts at 89.099583°N (row offset 11 from 90°N)
-      aligned = np.zeros((2160, 4320), dtype=np.float32)
-      aligned[11:11 + 2138, :] = np.where(np.isfinite(raw_g) & (raw_g > 0.0), raw_g, 0.0).astype(np.float32)
-    elif raw_g.shape == (2160, 4320):
-      aligned = np.where(np.isfinite(raw_g) & (raw_g > 0.0), raw_g, 0.0).astype(np.float32)
+    if int(ep_yr) == 2030:
+      ghsl_pop_stack[ei] = load_or_build_ghsl_e2030_5m(cfg, raw_dir, inter_dir, ghsl_pop_dir)
+      urb_yr = 2025
     else:
-      raise ValueError(f"Unexpected GHSL shape {raw_g.shape} in {tif_path}")
-    ghsl_pop_stack[ei] = aligned * ghsl_scale
+      tif_path = ghsl_pop_dir / f"GHS_POP_E{int(ep_yr)}.tif"
+      raw_g = tifffile.imread(str(tif_path))
+      if raw_g.shape == (2138, 4320):
+        # E1975.tif starts at 89.099583°N (row offset 11 from 90°N)
+        aligned = np.zeros((2160, 4320), dtype=np.float32)
+        aligned[11:11 + 2138, :] = np.where(np.isfinite(raw_g) & (raw_g > 0.0), raw_g, 0.0).astype(np.float32)
+      elif raw_g.shape == (2160, 4320):
+        aligned = np.where(np.isfinite(raw_g) & (raw_g > 0.0), raw_g, 0.0).astype(np.float32)
+      else:
+        raise ValueError(f"Unexpected GHSL shape {raw_g.shape} in {tif_path}")
+      ghsl_pop_stack[ei] = aligned * ghsl_scale
+      urb_yr = int(ep_yr)
 
-    urb_path = ghsl_urb_dir / f"GHS_urban_{int(ep_yr)}.png"
+    urb_path = ghsl_urb_dir / f"GHS_urban_{urb_yr}.png"
     urb_u32 = hc.decode_uint32_geopng(urb_path)
     ghsl_urb_stack[ei] = urb_u32 > 0
 
@@ -348,6 +454,44 @@ def main() -> None:
     supp_backcast_ratio=supp_backcast_ratio,
   )
   print(f"  [OK] Saved {supp_npz_path}")
+
+  # 7. Build country-specific 2025->2026 population growth multiplier grid (FAOSTAT/WDI + Gapminder fallback)
+  gm_mult_path = base_dir / "landuse" / "2.intermediates" / "faostat_wdi_growth_multipliers.json"
+  ext_iso_path = base_dir / "landuse" / "2.intermediates" / "extended_iso.u16"
+  gm_mult = json.loads(gm_mult_path.read_text(encoding="utf-8"))
+  ext_iso = np.fromfile(str(ext_iso_path), dtype=np.uint16).reshape(2160, 4320)
+  lut_sz = max(65536, int(ext_iso.max()) + 1)
+  iso_mult_lut = np.ones(lut_sz, dtype=np.float32)
+  obs_country_cnt = 0
+
+  for iso3_u, rec in gm_mult.get("countries", {}).items():
+    iso_num = rec.get("iso_num")
+    if iso_num is None:
+      continue
+    iso_i = int(iso_num)
+    if iso_i <= 0 or iso_i >= lut_sz:
+      continue
+    p_info = rec.get("multipliers_2024_2026", {}).get("population", {})
+    if p_info.get("has_signal") and p_info.get("mult_2025_2026") is not None:
+      val = float(np.clip(float(p_info["mult_2025_2026"]), 0.95, 1.05))
+      iso_mult_lut[iso_i] = val
+      obs_country_cnt += 1
+    elif iso3_u.lower() in gm_series:
+      gm_y, gm_p = gm_series[iso3_u.lower()]
+      p25 = float(np.interp(2025.0, gm_y, gm_p))
+      p26 = float(np.interp(2026.0, gm_y, gm_p))
+      if p25 > 0.0:
+        iso_mult_lut[iso_i] = float(np.clip(p26 / p25, 0.95, 1.05))
+
+  pop_mult_2d = iso_mult_lut[ext_iso]
+  mult_path = inter_dir / "pop_mult_2025_2026.npy"
+  np.save(mult_path, pop_mult_2d)
+  land_cov = ext_iso > 0
+  print(
+    f"  [OK] Saved {mult_path} ({obs_country_cnt} FAOSTAT/WDI 2026 countries; "
+    f"land min={float(pop_mult_2d[land_cov].min()):.4f}, med={float(np.median(pop_mult_2d[land_cov])):.4f}, "
+    f"max={float(pop_mult_2d[land_cov].max()):.4f})"
+  )
   print(f"=== Step B complete in {time.time() - t0:.1f}s ===")
 
 

@@ -758,17 +758,17 @@ def open_climate_outputs(
     (
       "koeppen_geiger",
       "Köppen-Geiger climate classification (Peel et al. 2007; Beck et al. 2018, 2023)",
-      "CCSM3 TraCE-21ka (d651050) + Beyer et al. (2020) Africa Holocene + WorldClim 2.1 (5') + CRU TS 4.10 + GLAC-1D + landarea.nc",
+      "CCSM3 TraCE-21ka (d651050) + Beyer et al. (2020) Africa Holocene + WorldClim 2.1 (5') + CRU TS 4.10 + NOAA CPC Global Unified / GHCN-CAMS (Jan-Nov 2026) + GLAC-1D + landarea.nc",
     ),
     (
       "trewartha",
       "Trewartha climate classification (Trewartha & Horn 1980; Patton 1962; Belda et al. 2014)",
-      "CCSM3 TraCE-21ka (d651050) + Beyer et al. (2020) Africa Holocene + WorldClim 2.1 (5') + CRU TS 4.10 + GLAC-1D + landarea.nc",
+      "CCSM3 TraCE-21ka (d651050) + Beyer et al. (2020) Africa Holocene + WorldClim 2.1 (5') + CRU TS 4.10 + NOAA CPC Global Unified / GHCN-CAMS (Jan-Nov 2026) + GLAC-1D + landarea.nc",
     ),
     (
       "holdridge_lifezones",
       "Holdridge Life Zones classification (Holdridge 1947, 1967; Leemans 1990; Lugo et al. 1999)",
-      "CCSM3 TraCE-21ka (d651050) + Beyer et al. (2020) Africa Holocene + WorldClim 2.1 (5') + CRU TS 4.10 + GLAC-1D + landarea.nc",
+      "CCSM3 TraCE-21ka (d651050) + Beyer et al. (2020) Africa Holocene + WorldClim 2.1 (5') + CRU TS 4.10 + NOAA CPC Global Unified / GHCN-CAMS (Jan-Nov 2026) + GLAC-1D + landarea.nc",
     ),
   ]
 
@@ -809,6 +809,7 @@ def main() -> None:
   parser = argparse.ArgumentParser(description="Classify Hollinger climate indicators.")
   parser.add_argument("--only", type=str, default="", help="Comma-separated target keys (default: all 3)")
   parser.add_argument("--force", action="store_true", help="Recompute all timesteps even if GeoPNGs exist")
+  parser.add_argument("--from-year", type=int, default=None, help="Force recomputation for all timesteps >= year")
   args = parser.parse_args()
   if args.only.strip():
     req = [k.strip() for k in args.only.split(",") if k.strip()]
@@ -841,7 +842,8 @@ def main() -> None:
 
   todo = []
   for ti, y in enumerate(years):
-    if args.force or any(not (rasters_dir / f"{cfg[k]['geopng_prefix']}{y}.png").exists() for k in active_keys):
+    in_range = args.from_year is not None and y >= args.from_year
+    if args.force or in_range or any(not (rasters_dir / f"{cfg[k]['geopng_prefix']}{y}.png").exists() for k in active_keys):
       todo.append((ti, y))
 
   if todo:
