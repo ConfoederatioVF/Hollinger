@@ -88,51 +88,143 @@ class NetCDF4Writer {
     }
 
     if (format === "netcdf3") {
-      let buf = fs.readFileSync(file_path);
-      let reader = new netcdfjs.NetCDFReader(buf);
-      let var_cache = new Map();
-      let getVarCached = (arg0_name) => {
-        if (!var_cache.has(arg0_name))
-          var_cache.set(arg0_name, reader.getDataVariable(arg0_name));
-        return var_cache.get(arg0_name);
+      let file_size = fs.statSync(file_path).size;
+      let fd = fs.openSync(file_path, "r");
+      let reader = null;
+      let head_sizes = [262144, 1048576, 4194304];
+
+      for (let i = 0; i < head_sizes.length; i++) {
+        let h_len = Math.min(file_size, head_sizes[i]);
+        let head_buf = Buffer.allocUnsafe(h_len);
+        let bytes_read = fs.readSync(fd, head_buf, 0, h_len, 0);
+        try {
+          reader = new netcdfjs.NetCDFReader(head_buf.subarray(0, bytes_read));
+          break;
+        } catch (err) {
+          if (i === head_sizes.length - 1 || h_len >= file_size) {
+            fs.closeSync(fd);
+            throw err;
+          }
+        }
+      }
+
+      let record_step = reader.header.recordDimension ? reader.header.recordDimension.recordStep : 0;
+      let getVarShape = (arg0_name) => {
+        let v = reader.variables.find((item) => item.name === arg0_name);
+        if (!v) return [];
+        return v.dimensions.map((dim_idx) => {
+          let sz = reader.dimensions[dim_idx].size;
+          return (sz === 0) ? reader.header.recordDimension.length : sz;
+        });
+      };
+      let typeByteSize = (arg0_type) => {
+        if (arg0_type === "byte" || arg0_type === "char") return 1;
+        if (arg0_type === "short") return 2;
+        if (arg0_type === "int" || arg0_type === "float") return 4;
+        if (arg0_type === "double") return 8;
+        return 4;
+      };
+      let decodeTypedRange = (arg0_buf, arg1_type, arg2_out, arg3_out_offset, arg4_elem_count) => {
+        let t = arg1_type;
+        let step = typeByteSize(t);
+        for (let i = 0; i < arg4_elem_count; i++) {
+          let b_off = i*step;
+          if (t === "float") arg2_out[arg3_out_offset + i] = arg0_buf.readFloatBE(b_off);
+          else if (t === "double") arg2_out[arg3_out_offset + i] = arg0_buf.readDoubleBE(b_off);
+          else if (t === "short") arg2_out[arg3_out_offset + i] = arg0_buf.readInt16BE(b_off);
+          else if (t === "int") arg2_out[arg3_out_offset + i] = arg0_buf.readInt32BE(b_off);
+          else if (t === "byte") arg2_out[arg3_out_offset + i] = arg0_buf.readInt8(b_off);
+          else arg2_out[arg3_out_offset + i] = arg0_buf.readUInt8(b_off);
+        }
+      };
+      let readChunked = (arg0_v, arg1_file_offset, arg2_elem_count, arg3_out, arg4_out_offset) => {
+        let elem_sz = typeByteSize(arg0_v.type);
+        let byte_len = arg2_elem_count*elem_sz;
+        let tmp_buf = Buffer.allocUnsafe(byte_len);
+        let total_read = 0;
+        while (total_read < byte_len) {
+          let n = fs.readSync(fd, tmp_buf, total_read, byte_len - total_read, arg1_file_offset + total_read);
+          if (n <= 0) break;
+          total_read += n;
+        }
+        decodeTypedRange(tmp_buf, arg0_v.type, arg3_out, arg4_out_offset, arg2_elem_count);
+      };
+      let allocOut = (arg0_type, arg1_len) => {
+        if (arg0_type === "double") return new Float64Array(arg1_len);
+        if (arg0_type === "int") return new Int32Array(arg1_len);
+        if (arg0_type === "short") return new Int16Array(arg1_len);
+        if (arg0_type === "byte") return new Int8Array(arg1_len);
+        return new Float32Array(arg1_len);
       };
 
       //Return statement
       return {
-        close: () => { var_cache.clear(); },
+        close: () => { fs.closeSync(fd); },
         format: "netcdf3",
-        getShape: (arg0_name) => {
-          let v = reader.variables.find((item) => item.name === arg0_name);
-          if (!v) return [];
-          return v.dimensions.map((dim_idx) => {
-            let sz = reader.dimensions[dim_idx].size;
-            return (sz === 0) ? reader.header.recordDimension.length : sz;
-          });
-        },
+        getShape: getVarShape,
         getSlice: (arg0_name, arg1_ranges) => {
-          let all_vals = getVarCached(arg0_name);
           let v = reader.variables.find((item) => item.name === arg0_name);
-          let shape = v.dimensions.map((dim_idx) => {
-            let sz = reader.dimensions[dim_idx].size;
-            return (sz === 0) ? reader.header.recordDimension.length : sz;
-          });
-          if (shape.length === 3 && arg1_ranges.length === 3) {
-            let t0 = arg1_ranges[0][0];
-            //netcdfjs returns record variables as Array<Array|TypedArray> (one entry per record) or flat array
-            if (Array.isArray(all_vals) && all_vals.length === shape[0] && (Array.isArray(all_vals[t0]) || ArrayBuffer.isView(all_vals[t0])))
-              return Float32Array.from(all_vals[t0]);
-            let slice_size = shape[1]*shape[2];
-            let start = t0*slice_size;
-            let out = new Float32Array(slice_size);
-            for (let i = 0; i < slice_size; i++)
-              out[i] = all_vals[start + i];
+          let shape = getVarShape(arg0_name);
+          let ranges = arg1_ranges || shape.map((s) => [0, s]);
+          let elem_sz = typeByteSize(v.type);
+          if (shape.length === 1) {
+            let i0 = ranges[0][0], i1 = ranges[0][1];
+            let cnt = i1 - i0;
+            let out = allocOut(v.type, cnt);
+            if (!v.record) {
+              readChunked(v, v.offset + i0*elem_sz, cnt, out, 0);
+            } else {
+              for (let i = 0; i < cnt; i++) readChunked(v, v.offset + (i0 + i)*record_step, 1, out, i);
+            }
             return out;
           }
-          return Float32Array.from(all_vals);
+          let t0 = ranges[0][0];
+          let t1 = ranges[0][1];
+          let n_t = t1 - t0;
+          let full_row_slice = (shape.length === 3 && ranges[1][0] === 0 && ranges[1][1] === shape[1] && ranges[2][0] === 0 && ranges[2][1] === shape[2]);
+          if (shape.length === 3 && full_row_slice) {
+            let slice_elems = shape[1]*shape[2];
+            let out = allocOut(v.type, n_t*slice_elems);
+            for (let dt = 0; dt < n_t; dt++) {
+              let rec = t0 + dt;
+              let rec_off = v.record ? (v.offset + rec*record_step) : (v.offset + rec*slice_elems*elem_sz);
+              readChunked(v, rec_off, slice_elems, out, dt*slice_elems);
+            }
+            return out;
+          }
+          if (shape.length === 3) {
+            let r0 = ranges[1][0], r1 = ranges[1][1], c0 = ranges[2][0], c1 = ranges[2][1];
+            let nr = r1 - r0, nc = c1 - c0;
+            let out = allocOut(v.type, n_t*nr*nc);
+            let slice_elems = shape[1]*shape[2];
+            for (let dt = 0; dt < n_t; dt++) {
+              let rec = t0 + dt;
+              let base_off = v.record ? (v.offset + rec*record_step) : (v.offset + rec*slice_elems*elem_sz);
+              for (let dr = 0; dr < nr; dr++) {
+                let row_off = base_off + ((r0 + dr)*shape[2] + c0)*elem_sz;
+                readChunked(v, row_off, nc, out, (dt*nr + dr)*nc);
+              }
+            }
+            return out;
+          }
+          throw new Error(`[NetCDF4Writer] Unsupported netcdf3 slice rank ${shape.length} for ${arg0_name}`);
         },
-        getValue: (arg0_name) => Float32Array.from(getVarCached(arg0_name)),
+        getValue: (arg0_name) => {
+          let v = reader.variables.find((item) => item.name === arg0_name);
+          let shape = getVarShape(arg0_name);
+          let total_elems = shape.reduce((a, b) => a*b, 1);
+          let out = allocOut(v.type, total_elems);
+          if (!v.record) {
+            readChunked(v, v.offset, total_elems, out, 0);
+            return out;
+          }
+          let n_recs = shape[0];
+          let per_rec = Math.trunc(total_elems/n_recs);
+          for (let r = 0; r < n_recs; r++) readChunked(v, v.offset + r*record_step, per_rec, out, r*per_rec);
+          return out;
+        },
         keys: () => reader.variables.map((v) => v.name),
-        raw: reader,
+        raw: reader
       };
     }
 

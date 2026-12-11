@@ -178,6 +178,7 @@ class GeoGridUtils {
    * @param {Object} [arg2_options]
    *  @param {number} [arg2_options.compression_level=1]
    *  @param {number} [arg2_options.height=2160]
+   *  @param {boolean} [arg2_options.preserve_nan=false]
    *  @param {number} [arg2_options.width=4320]
    *
    * @returns {Promise<void>}
@@ -191,11 +192,13 @@ class GeoGridUtils {
     //Initialise options
     if (options.compression_level === undefined) options.compression_level = 1;
     if (options.height === undefined) options.height = 2160;
+    if (options.preserve_nan === undefined) options.preserve_nan = false;
     if (options.width === undefined) options.width = 4320;
 
     //Declare local instance variables
     let dir_path = path.dirname(file_path);
     let height = options.height;
+    let preserve_nan = Boolean(options.preserve_nan);
     let total_pixels = options.width*height;
     let width = options.width;
 
@@ -206,7 +209,11 @@ class GeoGridUtils {
     let f32_view = new Float32Array(rgba_buf.buffer, rgba_buf.byteOffset, total_pixels);
     for (let i = 0; i < total_pixels; i++) {
       let v = data[i];
-      f32_view[i] = Number.isFinite(v) ? v : 0.0;
+      if (Number.isFinite(v)) {
+        f32_view[i] = v;
+      } else {
+        f32_view[i] = preserve_nan ? Number.NaN : 0.0;
+      }
     }
     rgba_buf.swap32();
 

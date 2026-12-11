@@ -11,6 +11,7 @@ tests/diagnostics/*/spot_checks
 # File Extensions
 *.f32
 *.geojson
+*.gz
 *.i16
 *.mp4
 *.nc

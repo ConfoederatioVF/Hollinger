@@ -64,20 +64,16 @@ class BasinContourEngine {
 
   /**
    * Performs 30" connected-component flood-fill inside bbox from the lowest point near seed
-   * for all sub-cells with elevation <= water_level_m, returning sparse 5' [pixel_idx, water_frac] pairs.
+   * for all sub-cells with elevation <= water_level_m, returning the native 30" binary mask and snapped bounds.
    *
    * @param {Object} arg0_bbox - { lat_min, lat_max, lon_min, lon_max }
    * @param {Object} arg1_seed - { lat, lon }
    * @param {number} arg2_water_level_m
    * @param {Object} [arg3_options]
-   *  @param {boolean} [arg3_options.seed_edge_sea=false] - Seed all sub-cells <= 0 on bbox sea edge / below sea
-   *  @param {boolean} [arg3_options.clean_stipples=false] - Morphological closing of tiny interior speckles
-   *  @param {boolean} [arg3_options.smooth_substep=false] - Interpolate spatially between 0.5m DEM contours via dual-BFS shoreline distance
-   *  @param {number} [arg3_options.seed_search_radius=20] - Sub-cell search radius around seed coordinate
    *
-   * @returns {Array<Array<number>>} [[pixel_idx_5m, water_frac], ...]
+   * @returns {{ bbox: { lat_max: number, lat_min: number, lon_max: number, lon_min: number }, c0: number, c1: number, h: number, mask: Uint8Array, r0: number, r1: number, w: number }}
    */
-  floodSeededContour (arg0_bbox, arg1_seed, arg2_water_level_m, arg3_options) {
+  floodSeededContourMask30s (arg0_bbox, arg1_seed, arg2_water_level_m, arg3_options) {
     //Convert from parameters
     let bbox = arg0_bbox;
     let seed = arg1_seed;
@@ -361,12 +357,58 @@ class BasinContourEngine {
       vis = tmp;
     }
 
-    //Aggregate 10x10 30" sub-cells into 5' sparse [pixel_idx, water_frac] pairs
-    let pairs = [];
-    let out_h = r1 - r0;
-    let out_w = c1 - c0;
-    let inv_sub = 1.0/this.sub_per_cell;
+    //Return statement
+    return {
+      bbox: {
+        lat_max: 90.0 - r0*(180.0/2160.0),
+        lat_min: 90.0 - r1*(180.0/2160.0),
+        lon_max: -180.0 + c1*(360.0/4320.0),
+        lon_min: -180.0 + c0*(360.0/4320.0),
+      },
+      c0: c0,
+      c1: c1,
+      h: h,
+      mask: vis,
+      r0: r0,
+      r1: r1,
+      w: w,
+    };
+  }
 
+
+  /**
+   * Performs 30" connected-component flood-fill inside bbox from the lowest point near seed
+   * for all sub-cells with elevation <= water_level_m, returning sparse 5' [pixel_idx, water_frac] pairs.
+   *
+   * @param {Object} arg0_bbox - { lat_min, lat_max, lon_min, lon_max }
+   * @param {Object} arg1_seed - { lat, lon }
+   * @param {number} arg2_water_level_m
+   * @param {Object} [arg3_options]
+   *  @param {boolean} [arg3_options.seed_edge_sea=false] - Seed all sub-cells <= 0 on bbox sea edge / below sea
+   *  @param {boolean} [arg3_options.clean_stipples=false] - Morphological closing of tiny interior speckles
+   *  @param {boolean} [arg3_options.smooth_substep=false] - Interpolate spatially between 0.5m DEM contours via dual-BFS shoreline distance
+   *  @param {number} [arg3_options.seed_search_radius=20] - Sub-cell search radius around seed coordinate
+   *
+   * @returns {Array<Array<number>>} [[pixel_idx_5m, water_frac], ...]
+   */
+  floodSeededContour (arg0_bbox, arg1_seed, arg2_water_level_m, arg3_options) {
+    //Convert from parameters
+    let res = this.floodSeededContourMask30s(arg0_bbox, arg1_seed, arg2_water_level_m, arg3_options);
+
+    //Declare local instance variables
+    let c0 = res.c0;
+    let c1 = res.c1;
+    let fx = this.factor_x;
+    let fy = this.factor_y;
+    let inv_sub = 1.0/this.sub_per_cell;
+    let out_h = res.r1 - res.r0;
+    let out_w = c1 - c0;
+    let pairs = [];
+    let r0 = res.r0;
+    let vis = res.mask;
+    let w = res.w;
+
+    //Function body
     for (let ly = 0; ly < out_h; ly++) {
       let gy = r0 + ly;
       for (let lx = 0; lx < out_w; lx++) {
@@ -391,9 +433,10 @@ class BasinContourEngine {
     return pairs;
   }
 
+
   /**
-   * Floods an ice-dammed proglacial lake on the 30" DEM against an isostatically tilted water plane.
-   * A sub-cell is water when it is 4-connected to a seed, its bedrock lies above sea level and below the tilted plane, and its 5' parent cell is not glaciated.
+   * Floods an ice-dammed proglacial lake on the 30" DEM against an isostatically tilted water plane,
+   * returning the native 30" binary mask and snapped bounds.
    *
    * @param {Object} arg0_spec - { bbox, seeds: [{ lat, lon }], tilt: { ref_lat, ref_lon, azimuth_deg } }
    * @param {number} arg1_level_ref_m - Water plane elevation at the tilt reference point (m).
@@ -401,9 +444,9 @@ class BasinContourEngine {
    * @param {Float32Array} arg3_ice_5m - 4320x2160 glaciated fraction for the target year.
    * @param {Object} [arg4_ws_excl] - Optional DEM watershed exclude mask { mask, h2, w2, ds }.
    *
-   * @returns {Array<Array<number>>} [[pixel_idx_5m, water_frac], ...]
+   * @returns {{ bbox: { lat_max: number, lat_min: number, lon_max: number, lon_min: number }, c0: number, c1: number, h: number, mask: Uint8Array, r0: number, r1: number, w: number }}
    */
-  floodTiltedProglacial (arg0_spec, arg1_level_ref_m, arg2_gradient_m_per_km, arg3_ice_5m, arg4_ws_excl) {
+  floodTiltedProglacialMask30s (arg0_spec, arg1_level_ref_m, arg2_gradient_m_per_km, arg3_ice_5m, arg4_ws_excl) {
     //Convert from parameters
     let spec = arg0_spec;
     let level_ref_m = arg1_level_ref_m;
@@ -521,9 +564,54 @@ class BasinContourEngine {
       vis = tmp;
     }
 
-    //Aggregate 30" sub-cells into 5' sparse [pixel_idx, water_frac] pairs, never over glaciated parents
-    let pairs = [];
+    //Return statement
+    return {
+      bbox: {
+        lat_max: 90.0 - r0*(180.0/2160.0),
+        lat_min: 90.0 - r1*(180.0/2160.0),
+        lon_max: -180.0 + c1*(360.0/4320.0),
+        lon_min: -180.0 + c0*(360.0/4320.0),
+      },
+      c0: c0,
+      c1: c1,
+      h: h,
+      mask: vis,
+      r0: r0,
+      r1: r1,
+      w: w,
+    };
+  }
+
+  /**
+   * Floods an ice-dammed proglacial lake on the 30" DEM against an isostatically tilted water plane.
+   * A sub-cell is water when it is 4-connected to a seed, its bedrock lies above sea level and below the tilted plane, and its 5' parent cell is not glaciated.
+   *
+   * @param {Object} arg0_spec - { bbox, seeds: [{ lat, lon }], tilt: { ref_lat, ref_lon, azimuth_deg } }
+   * @param {number} arg1_level_ref_m - Water plane elevation at the tilt reference point (m).
+   * @param {number} arg2_gradient_m_per_km - Water plane rise per km along the tilt azimuth.
+   * @param {Float32Array} arg3_ice_5m - 4320x2160 glaciated fraction for the target year.
+   * @param {Object} [arg4_ws_excl] - Optional DEM watershed exclude mask { mask, h2, w2, ds }.
+   *
+   * @returns {Array<Array<number>>} [[pixel_idx_5m, water_frac], ...]
+   */
+  floodTiltedProglacial (arg0_spec, arg1_level_ref_m, arg2_gradient_m_per_km, arg3_ice_5m, arg4_ws_excl) {
+    //Convert from parameters
+    let ice_5m = arg3_ice_5m;
+    let res = this.floodTiltedProglacialMask30s(arg0_spec, arg1_level_ref_m, arg2_gradient_m_per_km, ice_5m, arg4_ws_excl);
+
+    //Declare local instance variables
+    let c0 = res.c0;
+    let c1 = res.c1;
+    let fx = this.factor_x;
+    let fy = this.factor_y;
     let inv_sub = 1.0/this.sub_per_cell;
+    let pairs = [];
+    let r0 = res.r0;
+    let r1 = res.r1;
+    let vis = res.mask;
+    let w = res.w;
+
+    //Function body
     for (let ly = 0; ly < r1 - r0; ly++) {
       for (let lx = 0; lx < c1 - c0; lx++) {
         let p_idx = (r0 + ly)*4320 + c0 + lx;
@@ -725,6 +813,180 @@ class BasinContourEngine {
     //Return statement
     return mask;
   }
+
+  /**
+   * Builds native 30" SDF-migrating paleoshoreline water-addition masks across all target years
+   * for crisp vector extraction (including a 1-cell overlap collar into modern_sea to avoid shoreline seams).
+   *
+   * @param {Object} arg0_spec - { bbox, max_alluvial_elev_m, min_year, max_year, preserve_hills, keyframes: [{ year, geometry }] }
+   * @param {Array<number>} arg1_years
+   *
+   * @returns {{ bbox: { lat_max: number, lat_min: number, lon_max: number, lon_min: number }, h: number, level_table: Array<{ key: string, mask: Uint8Array }>, w: number, year_to_level_id: Object }}
+   */
+  buildSdfDeltaMasks30s (arg0_spec, arg1_years) {
+    //Convert from parameters
+    let spec = arg0_spec;
+    let years = arg1_years;
+
+    //Declare local instance variables
+    let bbox = spec.bbox;
+    let bed = this.bed_i16;
+    let fx = this.factor_x;
+    let fy = this.factor_y;
+    let max_elev_hm = Math.round(((spec.max_alluvial_elev_m !== undefined) ? spec.max_alluvial_elev_m : 14.0)/this.scale_m);
+    let preserve_hills = (spec.preserve_hills !== false);
+    let r0 = Math.max(0, Math.floor(((90.0 - bbox.lat_max)/180.0)*2160));
+    let r1 = Math.min(2160, Math.ceil(((90.0 - bbox.lat_min)/180.0)*2160));
+    let c0 = Math.max(0, Math.floor(((bbox.lon_min + 180.0)/360.0)*4320));
+    let c1 = Math.min(4320, Math.ceil(((bbox.lon_max + 180.0)/360.0)*4320));
+    let out_h = r1 - r0;
+    let out_w = c1 - c0;
+    let sy0 = r0*fy;
+    let sx0 = c0*fx;
+    let h = out_h*fy;
+    let w = out_w*fx;
+    let src_w = this.src_w;
+
+    //Build 30" ocean-connected modern sea mask & alluvial allow mask
+    let allow = new Uint8Array(w*h);
+    let modern_sea = new Uint8Array(w*h);
+    let sq = new Int32Array(w*h);
+    let sqh = 0;
+    let sqt = 0;
+
+    for (let cy = 0; cy < h; cy++) {
+      let g_row = (sy0 + cy)*src_w + sx0;
+      let l_row = cy*w;
+      for (let cx = 0; cx < w; cx++) {
+        let z = bed[g_row + cx];
+        allow[l_row + cx] = (!preserve_hills || z <= max_elev_hm) ? 1 : 0;
+        let on_edge = (cy === 0 || cy === h - 1 || cx === 0 || cx === w - 1);
+        if ((on_edge && z < 0) || z <= -10) {
+          let li = l_row + cx;
+          modern_sea[li] = 1;
+          sq[sqt++] = li;
+        }
+      }
+    }
+
+    for (; sqh < sqt; ) {
+      let cur = sq[sqh++];
+      let cy = (cur/w) | 0;
+      let cx = cur - cy*w;
+      let g_row = (sy0 + cy)*src_w + sx0;
+
+      if (cx > 0 && modern_sea[cur - 1] === 0 && bed[g_row + cx - 1] < 0) {
+        modern_sea[cur - 1] = 1; sq[sqt++] = cur - 1;
+      }
+      if (cx < w - 1 && modern_sea[cur + 1] === 0 && bed[g_row + cx + 1] < 0) {
+        modern_sea[cur + 1] = 1; sq[sqt++] = cur + 1;
+      }
+      if (cy > 0 && modern_sea[cur - w] === 0 && bed[g_row - src_w + cx] < 0) {
+        modern_sea[cur - w] = 1; sq[sqt++] = cur - w;
+      }
+      if (cy < h - 1 && modern_sea[cur + w] === 0 && bed[g_row + src_w + cx] < 0) {
+        modern_sea[cur + w] = 1; sq[sqt++] = cur + w;
+      }
+    }
+
+    if (preserve_hills) {
+      let clean_allow = new Uint8Array(allow);
+      for (let cy = 1; cy < h - 1; cy++) {
+        let row = cy*w;
+        for (let cx = 1; cx < w - 1; cx++) {
+          let i = row + cx;
+          let s = allow[i - 1] + allow[i + 1] + allow[i - w] + allow[i + w];
+          if (allow[i] === 0 && s >= 3) clean_allow[i] = 1;
+          else if (allow[i] === 1 && s <= 1) clean_allow[i] = 0;
+        }
+      }
+      allow = clean_allow;
+    }
+
+    let kf_sorted = spec.keyframes.slice().sort((a, b) => a.year - b.year);
+    let sdf_frames = [];
+    for (let i = 0; i < kf_sorted.length; i++) {
+      let kf = kf_sorted[i];
+      let mask = kf.use_modern_sea
+        ? modern_sea
+        : this.rasteriseGeometryOn30s(kf.geometry, sy0, sx0, w, h);
+      let sdf = BasinContourEngine.computeSignedDistanceField(mask, w, h);
+      sdf_frames.push({ sdf: sdf, year: kf.year });
+    }
+
+    let level_table = [];
+    let year_to_level_id = {};
+    let min_year = (spec.min_year !== undefined) ? spec.min_year : -5500;
+    let max_year = (spec.max_year !== undefined) ? spec.max_year : 2024;
+    let cache = new Map();
+
+    for (let yi = 0; yi < years.length; yi++) {
+      let yr = years[yi];
+      if (yr < min_year || yr > max_year) continue;
+
+      let f0 = sdf_frames[0];
+      let f1 = sdf_frames[0];
+      if (yr <= sdf_frames[0].year) {
+        f0 = sdf_frames[0]; f1 = sdf_frames[0];
+      } else if (yr >= sdf_frames[sdf_frames.length - 1].year) {
+        f0 = sdf_frames[sdf_frames.length - 1]; f1 = f0;
+      } else {
+        for (let k = 0; k < sdf_frames.length - 1; k++) {
+          if (yr >= sdf_frames[k].year && yr <= sdf_frames[k + 1].year) {
+            f0 = sdf_frames[k];
+            f1 = sdf_frames[k + 1];
+            break;
+          }
+        }
+      }
+
+      let w1_raw = (f0.year === f1.year) ? 0.0 : (yr - f0.year)/(f1.year - f0.year);
+      let w1 = Math.round(w1_raw*50.0)/50.0;
+      let w0 = 1.0 - w1;
+      let key = `${f0.year}_${f1.year}_${w1.toFixed(2)}`;
+
+      if (!cache.has(key)) {
+        let s0 = f0.sdf;
+        let s1 = f1.sdf;
+        let new_mask = new Uint8Array(w*h);
+        for (let i = 0; i < w*h; i++) {
+          if (allow[i] === 0 || modern_sea[i] === 1) continue;
+          if ((w0*s0[i] + w1*s1[i]) > 0.0)
+            new_mask[i] = 1;
+        }
+        //Dilate 1 sub-cell into modern_sea (never onto dry alluvial land) so vector cut meets modern coast cleanly
+        let out_mask = new Uint8Array(new_mask);
+        for (let cy = 1; cy < h - 1; cy++) {
+          let row = cy*w;
+          for (let cx = 1; cx < w - 1; cx++) {
+            let i = row + cx;
+            if (out_mask[i] === 1 || modern_sea[i] === 0) continue;
+            if (new_mask[i - 1] || new_mask[i + 1] || new_mask[i - w] || new_mask[i + w])
+              out_mask[i] = 1;
+          }
+        }
+        cache.set(key, level_table.length);
+        level_table.push({ key: key, mask: out_mask });
+      }
+
+      year_to_level_id[yr] = cache.get(key);
+    }
+
+    //Return statement
+    return {
+      bbox: {
+        lat_max: 90.0 - r0*(180.0/2160.0),
+        lat_min: 90.0 - r1*(180.0/2160.0),
+        lon_max: -180.0 + c1*(360.0/4320.0),
+        lon_min: -180.0 + c0*(360.0/4320.0),
+      },
+      h: h,
+      level_table: level_table,
+      w: w,
+      year_to_level_id: year_to_level_id,
+    };
+  }
+
 
   /**
    * Builds crisp, zero-ghost, zero-stipple migrating paleoshoreline water-addition masks across all

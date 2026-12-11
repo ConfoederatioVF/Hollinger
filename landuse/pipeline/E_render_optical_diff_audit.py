@@ -13,7 +13,7 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor
 import json
 from pathlib import Path
-import sys
+import subprocess
 
 import matplotlib
 matplotlib.use("Agg")
@@ -30,9 +30,14 @@ except Exception:
   HAS_TORCH = False
 
 BASE_DIR = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(BASE_DIR / "core"))
 
-import hollinger_core as hc  # noqa: E402
+
+def _load_json5(name: str) -> dict:
+  raw = subprocess.check_output(
+    ["node", "-e", "const j=require('json5'),f=require('fs');console.log(JSON.stringify(j.parse(f.readFileSync(process.argv[1],'utf8'))))", str(BASE_DIR / "common" / name)],
+    text=True,
+  )
+  return json.loads(raw)
 
 GRID_H = 2160
 GRID_W = 4320
@@ -342,7 +347,7 @@ def compute_metrics_all_targets(targets: list[dict], cfg: dict, hyde_years: list
 def render_sheet_worker(task: tuple) -> str:
   ind_cfg, yr, metrics_yr, hyde_years = task
   ind_id = ind_cfg["id"]
-  cfg = hc.load_json5("landuse_config.json5")
+  cfg = _load_json5("landuse_config.json5")
   inter_dir = BASE_DIR / "landuse" / "2.intermediates"
 
   hyde_maxln = np.fromfile(str(inter_dir / "hyde_maxln.f32"), dtype=np.float32).reshape((GRID_H, GRID_W))
@@ -454,7 +459,7 @@ def main() -> int:
   parser.add_argument("--workers", type=int, default=8, help="Parallel PNG render worker processes")
   args = parser.parse_args()
 
-  cfg = hc.load_json5("landuse_config.json5")
+  cfg = _load_json5("landuse_config.json5")
   if args.indicator and args.indicator.lower() != "all":
     req = {x.strip() for x in args.indicator.split(",") if x.strip()}
     targets = [ind for ind in cfg["indicators"] if ind["id"] in req]
