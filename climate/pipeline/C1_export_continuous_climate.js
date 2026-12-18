@@ -20,6 +20,9 @@ let GRID_W = 4320;
 let MID_DOY = [15.5, 45.0, 74.5, 105.0, 135.5, 166.0, 196.5, 227.5, 258.0, 288.5, 319.0, 349.5];
 let MONTH_KEYS = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"];
 let TOTAL_5M = GRID_W*GRID_H;
+let COAST_BLEND_STEPS = 18;
+let DR_8 = [-1, -1, 0, 1, 1, 1, 0, -1];
+let DC_8 = [0, 1, 1, 1, 0, -1, -1, -1];
 
 /**
  * Computes solar daylength rows (`hours/day`) per latitude row for all 12 months.
@@ -166,11 +169,372 @@ function computeLandPetAndAet (arg0_t_land, arg1_p_land, arg2_land_idx_list, arg
 
 
 /**
+ * Computes monthly sea-level bias (`WorldClim - CCSM3_ref`, deg C) per latitude row over low-elevation land.
+ * @alias climate_C1.buildCoastalSeaLevelBiasByRow
+ *
+ * @param {Float32Array} arg0_la_mod
+ * @param {Float32Array} arg1_t_wc_5m
+ * @param {Float32Array} arg2_z_wc_5m
+ * @param {Float32Array} arg3_t_cc_ref_5m
+ * @param {Float32Array} arg4_z_cc_ref_5m
+ * @param {Float32Array} arg5_lat_5m
+ * @param {number} arg6_lapse
+ *
+ * @returns {Array<Float32Array>}
+ */
+function buildCoastalSeaLevelBiasByRow (arg0_la_mod, arg1_t_wc_5m, arg2_z_wc_5m, arg3_t_cc_ref_5m, arg4_z_cc_ref_5m, arg5_lat_5m, arg6_lapse) {
+  //Convert from parameters
+  let la_mod = arg0_la_mod;
+  let t_wc_5m = arg1_t_wc_5m;
+  let z_wc_5m = arg2_z_wc_5m;
+  let t_cc_ref_5m = arg3_t_cc_ref_5m;
+  let z_cc_ref_5m = arg4_z_cc_ref_5m;
+  let lat_5m = arg5_lat_5m;
+  let lapse = arg6_lapse;
+
+  //Declare local instance variables
+  let band_centers = [];
+  let n_bands = 36;
+  let out = Array.from({ length: 12 }, () => new Float32Array(GRID_H));
+
+  for (let b = 0; b < n_bands; b++) band_centers.push(87.5 - b*5.0);
+
+  //Function body
+  for (let mo = 0; mo < 12; mo++) {
+    let band_samples = Array.from({ length: n_bands }, () => []);
+    let m_off = mo*TOTAL_5M;
+
+    for (let r = 0; r < GRID_H; r += 4) {
+      let b_idx = Math.max(0, Math.min(n_bands - 1, Math.floor((90.0 - lat_5m[r])/5.0)));
+      let row_off = r*GRID_W;
+      for (let c = 0; c < GRID_W; c += 4) {
+        let px = row_off + c;
+        if (!(la_mod[px] > 0.0)) continue;
+        let zv = z_wc_5m[px];
+        if (zv < 0.0 || zv > 250.0) continue;
+        let t_sl_wc = t_wc_5m[m_off + px] + lapse*zv;
+        let t_sl_cc = t_cc_ref_5m[m_off + px] + lapse*z_cc_ref_5m[px];
+        let diff = t_sl_wc - t_sl_cc;
+        if (Number.isFinite(diff)) band_samples[b_idx].push(diff);
+      }
+    }
+
+    let band_med = new Float32Array(n_bands);
+    let band_valid = new Uint8Array(n_bands);
+    for (let b = 0; b < n_bands; b++) {
+      let arr = band_samples[b];
+      if (arr.length > 0) {
+        arr.sort((a, x) => a - x);
+        let raw_med = arr[Math.trunc(arr.length/2)];
+        band_med[b] = Math.max(0.5, Math.min(3.5, raw_med));
+        band_valid[b] = 1;
+      }
+    }
+
+    //Fill missing polar ocean bands by nearest valid band
+    for (let b = 0; b < n_bands; b++) {
+      if (band_valid[b]) continue;
+      let best_val = 1.8;
+      let best_d = 999;
+      for (let k = 0; k < n_bands; k++) {
+        if (band_valid[k] && Math.abs(k - b) < best_d) {
+          best_d = Math.abs(k - b);
+          best_val = band_med[k];
+        }
+      }
+      band_med[b] = best_val;
+    }
+
+    //Smooth band medians across neighbours [0.25, 0.5, 0.25] and linearly interpolate per row
+    let smoothed = new Float32Array(n_bands);
+    for (let b = 0; b < n_bands; b++) {
+      let bl = band_med[Math.max(0, b - 1)];
+      let br = band_med[Math.min(n_bands - 1, b + 1)];
+      smoothed[b] = 0.25*bl + 0.5*band_med[b] + 0.25*br;
+    }
+
+    let row_bias = out[mo];
+    for (let r = 0; r < GRID_H; r++) {
+      let la = lat_5m[r];
+      if (la >= band_centers[0]) { row_bias[r] = smoothed[0]; continue; }
+      if (la <= band_centers[n_bands - 1]) { row_bias[r] = smoothed[n_bands - 1]; continue; }
+      let pos = (band_centers[0] - la)/5.0;
+      let b0 = Math.max(0, Math.min(n_bands - 2, Math.floor(pos)));
+      let f = pos - b0;
+      row_bias[r] = (1.0 - f)*smoothed[b0] + f*smoothed[b0 + 1];
+    }
+  }
+
+  //Return statement
+  return out;
+}
+
+
+/**
+ * Builds zonal-mean CRU anomalies relative to 1990 over land cells for post-1990 oceanic extrapolation.
+ * @alias climate_C1.buildPost1990ZonalCruAnomalies
+ *
+ * @param {Object} arg0_cru
+ * @param {Float32Array} arg1_la_1990
+ * @param {Float32Array} arg2_lat_5m
+ *
+ * @returns {Map<number, { dt_by_row: Array<Float32Array>, rp_by_row: Array<Float32Array> }>}
+ */
+function buildPost1990ZonalCruAnomalies (arg0_cru, arg1_la_1990, arg2_lat_5m) {
+  //Convert from parameters
+  let cru = arg0_cru;
+  let la_1990 = arg1_la_1990;
+  let lat_5m = arg2_lat_5m;
+
+  //Declare local instance variables
+  let cru_lat = cru.lat.data;
+  let cru_lon = cru.lon.data;
+  let cru_yrs = Array.from(cru.years.data).map(Number);
+  let idx_1990 = cru_yrs.indexOf(1990);
+  let n_cru_lat = cru_lat.length;
+  let n_cru_lon = cru_lon.length;
+  let n_cru_sz = n_cru_lat*n_cru_lon;
+  let result = new Map();
+
+  //Guard clause
+  if (idx_1990 === -1) return result;
+
+  //Determine true land cells on CRU 0.5-deg grid from Hollinger 1990 land_area
+  let cru_land = new Uint8Array(n_cru_sz);
+  for (let cr = 0; cr < n_cru_lat; cr++) {
+    let r5 = Math.max(0, Math.min(GRID_H - 1, Math.floor((90.0 - cru_lat[cr])/180.0*GRID_H)));
+    for (let cc = 0; cc < n_cru_lon; cc++) {
+      let c5 = Math.max(0, Math.min(GRID_W - 1, Math.floor((cru_lon[cc] + 180.0)/360.0*GRID_W)));
+      if (la_1990[r5*GRID_W + c5] > 0.0) cru_land[cr*n_cru_lon + cc] = 1;
+    }
+  }
+
+  let off_1990 = idx_1990*12*n_cru_sz;
+
+  for (let yi = 0; yi < cru_yrs.length; yi++) {
+    let y = cru_yrs[yi];
+    if (y <= 1990) continue;
+
+    let y_off = yi*12*n_cru_sz;
+    let dt_by_row = Array.from({ length: 12 }, () => new Float32Array(GRID_H));
+    let rp_by_row = Array.from({ length: 12 }, () => new Float32Array(GRID_H).fill(1.0));
+
+    for (let mo = 0; mo < 12; mo++) {
+      let m_off = mo*n_cru_sz;
+      let dt_raw_lat = new Float32Array(n_cru_lat);
+      let rp_raw_lat = new Float32Array(n_cru_lat).fill(1.0);
+      let cnt_lat = new Int32Array(n_cru_lat);
+
+      for (let cr = 0; cr < n_cru_lat; cr++) {
+        let dt_sum = 0.0;
+        let p_y_sum = 0.0;
+        let p_0_sum = 0.0;
+        let cnt = 0;
+        let r0 = cr*n_cru_lon;
+        for (let cc = 0; cc < n_cru_lon; cc++) {
+          let px = r0 + cc;
+          if (!cru_land[px]) continue;
+          let tv0 = cru.T_clim.data[off_1990 + m_off + px];
+          let tvy = cru.T_clim.data[y_off + m_off + px];
+          let pv0 = cru.P_clim.data[off_1990 + m_off + px];
+          let pvy = cru.P_clim.data[y_off + m_off + px];
+          if (Number.isFinite(tv0) && Number.isFinite(tvy) && Number.isFinite(pv0) && Number.isFinite(pvy)) {
+            dt_sum += (tvy - tv0);
+            p_y_sum += Math.max(0.0, pvy);
+            p_0_sum += Math.max(0.0, pv0);
+            cnt++;
+          }
+        }
+        if (cnt > 0) {
+          dt_raw_lat[cr] = dt_sum/cnt;
+          rp_raw_lat[cr] = (p_0_sum > 5.0*cnt) ? Math.min(1.15, Math.max(0.85, p_y_sum/p_0_sum)) : 1.0;
+          cnt_lat[cr] = cnt;
+        }
+      }
+
+      //Smooth across +/-5 deg window and map to 5-arcminute rows
+      let dt_smooth = new Float32Array(n_cru_lat);
+      let rp_smooth = new Float32Array(n_cru_lat).fill(1.0);
+      for (let cr = 0; cr < n_cru_lat; cr++) {
+        let wsum = 0;
+        let dts = 0.0;
+        let rps = 0.0;
+        let cr0 = Math.max(0, cr - 10);
+        let cr1 = Math.min(n_cru_lat - 1, cr + 10);
+        for (let k = cr0; k <= cr1; k++) {
+          let w = cnt_lat[k];
+          if (w > 0) {
+            dts += w*dt_raw_lat[k];
+            rps += w*rp_raw_lat[k];
+            wsum += w;
+          }
+        }
+        if (wsum > 0) {
+          dt_smooth[cr] = 0.72*(dts/wsum);
+          rp_smooth[cr] = Math.min(1.15, Math.max(0.85, rps/wsum));
+        }
+      }
+
+      let row_dt = dt_by_row[mo];
+      let row_rp = rp_by_row[mo];
+      for (let r = 0; r < GRID_H; r++) {
+        let cr = Math.max(0, Math.min(n_cru_lat - 1, Math.floor((90.0 - lat_5m[r])/180.0*n_cru_lat)));
+        row_dt[r] = dt_smooth[cr];
+        row_rp[r] = rp_smooth[cr];
+      }
+    }
+
+    result.set(y, { dt_by_row: dt_by_row, rp_by_row: rp_by_row });
+  }
+
+  //Return statement
+  return result;
+}
+
+
+/**
+ * Blends land T/P smoothly offshore across `COAST_BLEND_STEPS` steps into global oceanic T/P,
+ * leaving every contemporaneous land pixel invariant.
+ * @alias climate_C1.populateGlobalFieldsWithCoastBlend
+ */
+function populateGlobalFieldsWithCoastBlend (
+  arg0_la,
+  arg1_land_idx_list,
+  arg2_t_land,
+  arg3_p_land,
+  arg4_wc_z_base,
+  arg5_dz_res,
+  arg6_lapse,
+  arg7_t_ocean_m,
+  arg8_p_ocean_m,
+  arg9_t_full,
+  arg10_p_full,
+  arg11_scratch
+) {
+  //Convert from parameters
+  let la = arg0_la;
+  let land_idx_list = arg1_land_idx_list;
+  let t_land = arg2_t_land;
+  let p_land = arg3_p_land;
+  let wc_z_base = arg4_wc_z_base;
+  let dz_res = arg5_dz_res;
+  let lapse = arg6_lapse;
+  let t_ocean_m = arg7_t_ocean_m;
+  let p_ocean_m = arg8_p_ocean_m;
+  let t_full = arg9_t_full;
+  let p_full = arg10_p_full;
+  let scratch = arg11_scratch;
+
+  //Declare local instance variables
+  let bfs_q = scratch.bfs_q;
+  let coast_li = scratch.coast_li;
+  let d_coast = scratch.d_coast;
+  let land_pos_map = scratch.land_pos_map;
+  let n_land = land_idx_list.length;
+  let head = 0;
+  let tail = 0;
+
+  land_pos_map.fill(-1);
+  d_coast.fill(255);
+  coast_li.fill(-1);
+
+  for (let li = 0; li < n_land; li++) {
+    let px = land_idx_list[li];
+    land_pos_map[px] = li;
+    d_coast[px] = 0;
+  }
+
+  //Seed direct coastal sea neighbours around all contemporaneous land pixels
+  for (let li = 0; li < n_land; li++) {
+    let px = land_idx_list[li];
+    let r = (px/GRID_W) | 0;
+    let c = px - r*GRID_W;
+
+    for (let k = 0; k < 8; k++) {
+      let nr = r + DR_8[k];
+      if (nr < 0 || nr >= GRID_H) continue;
+      let nc = c + DC_8[k];
+      if (nc < 0) nc += GRID_W;
+      else if (nc >= GRID_W) nc -= GRID_W;
+      let nb = nr*GRID_W + nc;
+      if (d_coast[nb] === 255) {
+        d_coast[nb] = 1;
+        coast_li[nb] = li;
+        bfs_q[tail++] = nb;
+      }
+    }
+  }
+
+  //Propagate coastal blend distance up to COAST_BLEND_STEPS offshore
+  while (head < tail) {
+    let curr = bfs_q[head++];
+    let curr_d = d_coast[curr];
+    if (curr_d >= COAST_BLEND_STEPS) continue;
+    let next_d = curr_d + 1;
+    let cli = coast_li[curr];
+    let r = (curr/GRID_W) | 0;
+    let c = curr - r*GRID_W;
+
+    for (let k = 0; k < 8; k++) {
+      let nr = r + DR_8[k];
+      if (nr < 0 || nr >= GRID_H) continue;
+      let nc = c + DC_8[k];
+      if (nc < 0) nc += GRID_W;
+      else if (nc >= GRID_W) nc -= GRID_W;
+      let nb = nr*GRID_W + nc;
+      if (d_coast[nb] === 255) {
+        d_coast[nb] = next_d;
+        coast_li[nb] = cli;
+        bfs_q[tail++] = nb;
+      }
+    }
+  }
+
+  //Assemble full 4320x2160 monthly T/P rasters (land invariant; coastal cosine blend; open-ocean GCM)
+  for (let mo = 0; mo < 12; mo++) {
+    let tl = t_land[mo];
+    let pl = p_land[mo];
+    let to_m = t_ocean_m.subarray(mo*TOTAL_5M, (mo + 1)*TOTAL_5M);
+    let po_m = p_ocean_m.subarray(mo*TOTAL_5M, (mo + 1)*TOTAL_5M);
+    let tf = t_full[mo];
+    let pf = p_full[mo];
+
+    for (let p = 0; p < TOTAL_5M; p++) {
+      if (la[p] !== 0) {
+        let li = land_pos_map[p];
+        tf[p] = tl[li];
+        pf[p] = pl[li];
+      } else {
+        let dc = d_coast[p];
+        let ocean_t = to_m[p];
+        let ocean_p = Math.max(0.0, po_m[p]);
+
+        if (dc < COAST_BLEND_STEPS && coast_li[p] >= 0) {
+          let cli = coast_li[p];
+          let cpx = land_idx_list[cli];
+          let w = 0.5*(1.0 - Math.cos(Math.PI*(dc/COAST_BLEND_STEPS)));
+          let elev_corr = wc_z_base[cpx] + (dz_res ? dz_res[cpx] : 0.0);
+          let t_csl = tl[cli] + lapse*Math.max(0.0, elev_corr);
+          tf[p] = (1.0 - w)*t_csl + w*ocean_t;
+          pf[p] = Math.max(0.0, (1.0 - w)*pl[cli] + w*ocean_p);
+        } else {
+          tf[p] = ocean_t;
+          pf[p] = ocean_p;
+        }
+      }
+    }
+  }
+}
+
+
+/**
  * Exports continuous climate rasters (`temperature`, `precipitation`, and monthly/annual `PET` & `AET`
  * evapotranspiration in `mm/yr`) across all 219 Hollinger timesteps.
+ * Temperature & precipitation are exported with global cover (land + sea); AET & PET remain strictly landbound.
  *
  * @param {Object} [arg0_options]
  *  @param {boolean} [arg0_options.force=false]
+ *  @param {boolean} [arg0_options.force_tp=false]
  *  @param {number} [arg0_options.from_year=null]
  *
  * @returns {Promise<void>}
@@ -182,6 +546,7 @@ async function main (arg0_options) {
   //Declare local instance variables
   let cfg = hc.loadJson5("climate_config.json5");
   let force = Boolean(options.force);
+  let force_tp = Boolean(options.force_tp);
   let from_year = (options.from_year !== undefined && options.from_year !== null) ? Number(options.from_year) : null;
   let paths = hc.resolvePaths("climate");
   let rasters_dir = paths.rasters_dir;
@@ -189,7 +554,7 @@ async function main (arg0_options) {
   let todo = [];
   let years = hc.getTimestepYears();
 
-  let buildOutputTargets = (arg0_y) => {
+  let buildTpTargets = (arg0_y) => {
     let targets = [
       path.join(rasters_dir, "precipitation", `precipitation_annual_${arg0_y}.png`),
       path.join(rasters_dir, "temperature", `temperature_annual_${arg0_y}.png`),
@@ -199,6 +564,11 @@ async function main (arg0_options) {
       targets.push(path.join(rasters_dir, "precipitation", `precipitation_${mk}_${arg0_y}.png`));
       targets.push(path.join(rasters_dir, "temperature", `temperature_${mk}_${arg0_y}.png`));
     }
+    return targets;
+  };
+
+  let buildEtTargets = (arg0_y) => {
+    let targets = [];
     let metrics = ["aet", "pet"];
     for (let mi = 0; mi < metrics.length; mi++) {
       let metric = metrics[mi];
@@ -215,9 +585,11 @@ async function main (arg0_options) {
   for (let ti = 0; ti < years.length; ti++) {
     let y = years[ti];
     let in_range = (from_year !== null && y >= from_year);
-    let expected = buildOutputTargets(y);
-    let missing = expected.some((arg0_p) => !fs.existsSync(arg0_p) || fs.statSync(arg0_p).size <= 1000);
-    if (force || in_range || missing)
+    let tp_expected = buildTpTargets(y);
+    let et_expected = buildEtTargets(y);
+    let missing_tp = tp_expected.some((arg0_p) => !fs.existsSync(arg0_p) || fs.statSync(arg0_p).size <= 1000);
+    let missing_et = et_expected.some((arg0_p) => !fs.existsSync(arg0_p) || fs.statSync(arg0_p).size <= 1000);
+    if (force || force_tp || in_range || missing_tp || missing_et)
       todo.push([ti, y]);
   }
 
@@ -261,6 +633,20 @@ async function main (arg0_options) {
   );
   let ccsm_idx = new Map(Array.from(ccsm.years.data).map((y, idx) => [Number(y), idx]));
   let cru_idx = new Map(Array.from(cru.years.data).map((y, idx) => [Number(y), idx]));
+  let ti_1990 = years.indexOf(1990);
+  let la_1990 = ds_la.getSlice("land_area", [[ti_1990, ti_1990 + 1], [0, GRID_H], [0, GRID_W]]);
+  let t_cc_ref_5m = bilinearUpsamplePeriodic(ccsm.T_ref.data, 12, ccsm.lat.data, ccsm.lon.data, lat_5m, lon_5m);
+  let z_cc_ref_5m = bilinearUpsamplePeriodic(ccsm.Z_ref.data, 1, ccsm.lat.data, ccsm.lon.data, lat_5m, lon_5m);
+  let ocean_bt_by_row = buildCoastalSeaLevelBiasByRow(
+    la_1990,
+    wc.T_base_5m.data,
+    wc.Z_base_5m.data,
+    t_cc_ref_5m,
+    z_cc_ref_5m,
+    lat_5m,
+    lapse
+  );
+  let post_1990_zonal_anom = buildPost1990ZonalCruAnomalies(cru, la_1990, lat_5m);
   let glac_band_sz = glac.lat.length*glac.lon.length;
   let glac_modern = glac.hdc.subarray((glac.t_ka.length - 1)*glac_band_sz);
   let n_ccsm_sz = ccsm.lat.data.length*ccsm.lon.data.length;
@@ -312,10 +698,41 @@ async function main (arg0_options) {
     };
   };
 
-  console.log(`[C1_continuous] Exporting ${todo.length}/${years.length} timesteps (T, P, AET & PET monthly+annual)...`);
+  let getCcsmOceanFields5m = (arg0_ci) => {
+    let c_off = arg0_ci*12*n_ccsm_sz;
+    let t_slice = ccsm_corr.T_clim.subarray(c_off, c_off + 12*n_ccsm_sz);
+    let p_slice = ccsm_corr.P_clim.subarray(c_off, c_off + 12*n_ccsm_sz);
+    let t_5m = bilinearUpsamplePeriodic(t_slice, 12, ccsm.lat.data, ccsm.lon.data, lat_5m, lon_5m);
+    let p_5m = bilinearUpsamplePeriodic(p_slice, 12, ccsm.lat.data, ccsm.lon.data, lat_5m, lon_5m);
+    for (let mo = 0; mo < 12; mo++) {
+      let row_bias = ocean_bt_by_row[mo];
+      let m_off = mo*TOTAL_5M;
+      for (let r = 0; r < GRID_H; r++) {
+        let bv = row_bias[r];
+        let row_off = m_off + r*GRID_W;
+        for (let c = 0; c < GRID_W; c++) t_5m[row_off + c] += bv;
+      }
+    }
+    return { p_ocean_m: p_5m, t_ocean_m: t_5m };
+  };
+
+  let ci_1990 = ccsm_idx.get(1990);
+  let ocean_1990_base = (ci_1990 !== undefined) ? getCcsmOceanFields5m(ci_1990) : null;
+
+  console.log(`[C1_continuous] Exporting ${todo.length}/${years.length} timesteps (global T/P + landbound AET/PET)...`);
 
   try {
     let et_grid = new Float32Array(TOTAL_5M);
+    let p_ann_full = new Float32Array(TOTAL_5M);
+    let p_full = Array.from({ length: 12 }, () => new Float32Array(TOTAL_5M));
+    let t_ann_full = new Float32Array(TOTAL_5M);
+    let t_full = Array.from({ length: 12 }, () => new Float32Array(TOTAL_5M));
+    let scratch = {
+      bfs_q: new Int32Array(TOTAL_5M),
+      coast_li: new Int32Array(TOTAL_5M),
+      d_coast: new Uint8Array(TOTAL_5M),
+      land_pos_map: new Int32Array(TOTAL_5M)
+    };
 
     for (let i = 0; i < todo.length; i++) {
       let [ti, y] = todo[i];
@@ -407,22 +824,78 @@ async function main (arg0_options) {
       });
       let et_res = needs_et ? computeLandPetAndAet(t_land, p_land, land_idx_list, dl_m, 2.6) : null;
 
-      //1. Temperature & Precipitation (ocean = NaN)
-      let precip_ann = new Float32Array(n_land);
-      let temp_ann = new Float32Array(n_land);
-      for (let li = 0; li < n_land; li++) {
+      //1. Global Temperature & Precipitation (land invariant + coastal blend + open ocean)
+      let ocean_fields = null;
+      if (y <= 1990 && ccsm_idx.has(y)) {
+        ocean_fields = getCcsmOceanFields5m(ccsm_idx.get(y));
+      } else if (ocean_1990_base) {
+        let p_o = new Float32Array(ocean_1990_base.p_ocean_m);
+        let t_o = new Float32Array(ocean_1990_base.t_ocean_m);
+        let z_anom = post_1990_zonal_anom.get(y);
+        if (z_anom) {
+          for (let mo = 0; mo < 12; mo++) {
+            let dt_r = z_anom.dt_by_row[mo];
+            let rp_r = z_anom.rp_by_row[mo];
+            let m_off = mo*TOTAL_5M;
+            for (let r = 0; r < GRID_H; r++) {
+              let dv = dt_r[r];
+              let rv = rp_r[r];
+              let r_off = m_off + r*GRID_W;
+              for (let c = 0; c < GRID_W; c++) {
+                t_o[r_off + c] += dv;
+                p_o[r_off + c] *= rv;
+              }
+            }
+          }
+        }
+        ocean_fields = { p_ocean_m: p_o, t_ocean_m: t_o };
+      }
+
+      populateGlobalFieldsWithCoastBlend(
+        la,
+        land_idx_list,
+        t_land,
+        p_land,
+        wc.Z_base_5m.data,
+        dz_res,
+        lapse,
+        ocean_fields.t_ocean_m,
+        ocean_fields.p_ocean_m,
+        t_full,
+        p_full,
+        scratch
+      );
+
+      for (let p = 0; p < TOTAL_5M; p++) {
         let p_acc = 0.0;
         let t_acc = 0.0;
         for (let mo = 0; mo < 12; mo++) {
-          t_acc += t_land[mo][li];
-          p_acc += p_land[mo][li];
+          t_acc += t_full[mo][p];
+          p_acc += p_full[mo][p];
         }
-        let t_mean = t_acc/12.0;
-        precip_ann[li] = p_acc;
-        temp_ann[li] = t_mean;
+        p_ann_full[p] = p_acc;
+        t_ann_full[p] = t_acc/12.0;
       }
 
       let write_jobs = [];
+      let should_write_tp = force || force_tp || (from_year !== null && y >= from_year);
+      let queueEncodeFull = (arg0_out_path, arg1_full_arr, arg2_scale) => {
+        if (!should_write_tp && fs.existsSync(arg0_out_path) && fs.statSync(arg0_out_path).size > 1000)
+          return;
+        let payload = arg1_full_arr;
+        if (arg2_scale !== 1.0) {
+          payload = new Float32Array(TOTAL_5M);
+          for (let p = 0; p < TOTAL_5M; p++) payload[p] = arg1_full_arr[p]*arg2_scale;
+        }
+        write_jobs.push(
+          hc.encodeFloat32GeoPNG(arg0_out_path, payload, {
+            compression_level: 1,
+            height: GRID_H,
+            preserve_nan: false,
+            width: GRID_W,
+          })
+        );
+      };
       let queueEncode = (arg0_out_path, arg1_land_arr, arg2_scale) => {
         if (!force && fs.existsSync(arg0_out_path) && fs.statSync(arg0_out_path).size > 1000)
           return;
@@ -440,14 +913,14 @@ async function main (arg0_options) {
         );
       };
 
-      queueEncode(
+      queueEncodeFull(
         path.join(rasters_dir, "precipitation", `precipitation_annual_${y}.png`),
-        precip_ann,
+        p_ann_full,
         1.0
       );
-      queueEncode(
+      queueEncodeFull(
         path.join(rasters_dir, "temperature", `temperature_annual_${y}.png`),
-        temp_ann,
+        t_ann_full,
         1.0
       );
       if (et_res) {
@@ -466,14 +939,14 @@ async function main (arg0_options) {
       for (let mo = 0; mo < 12; mo++) {
         let mk = MONTH_KEYS[mo];
         let ann_scale = 365.0/DAYS_IN_MONTH[mo];
-        queueEncode(
+        queueEncodeFull(
           path.join(rasters_dir, "precipitation", `precipitation_${mk}_${y}.png`),
-          p_land[mo],
+          p_full[mo],
           ann_scale
         );
-        queueEncode(
+        queueEncodeFull(
           path.join(rasters_dir, "temperature", `temperature_${mk}_${y}.png`),
-          t_land[mo],
+          t_full[mo],
           1.0
         );
         if (et_res) {
@@ -505,14 +978,18 @@ async function main (arg0_options) {
 }
 
 module.exports = {
+  buildCoastalSeaLevelBiasByRow: buildCoastalSeaLevelBiasByRow,
   buildDaylengthByMonth: buildDaylengthByMonth,
+  buildPost1990ZonalCruAnomalies: buildPost1990ZonalCruAnomalies,
   computeLandPetAndAet: computeLandPetAndAet,
   main: main,
+  populateGlobalFieldsWithCoastBlend: populateGlobalFieldsWithCoastBlend,
 };
 
 if (require.main === module) {
   let force = process.argv.includes("--force");
-  main({ force: force }).catch((arg0_err) => {
+  let force_tp = process.argv.includes("--force-tp");
+  main({ force: force, force_tp: force_tp }).catch((arg0_err) => {
     console.error("[C1_continuous] Failed:", arg0_err);
     process.exit(1);
   });
