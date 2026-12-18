@@ -231,7 +231,7 @@ class C2_TransformCroplandSuite {
     for (let i = 0; i < spec_bundle.indicator_order.length; i++) {
       let id = spec_bundle.indicator_order[i];
       let ind_cfg = spec_bundle.cfg_by_id[id];
-      let rasters_dir = path.join(base_dir, "landuse", "3.rasters", id);
+      let rasters_dir = path.join(base_dir, "landuse", "3.rasters");
       if (!dry_run && !fs.existsSync(rasters_dir))
         fs.mkdirSync(rasters_dir, { recursive: true });
       indicator_meta[id] = {

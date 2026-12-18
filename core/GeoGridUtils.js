@@ -518,7 +518,7 @@ class GeoGridUtils {
       nc_path: path.join(exports_dir, `${indicator_id}.nc`),
       pipeline_dir: path.join(landuse_dir, "pipeline"),
       previews_dir: path.join(exports_dir, "previews"),
-      rasters_dir: path.join(landuse_dir, "3.rasters", indicator_id),
+      rasters_dir: path.join(landuse_dir, "3.rasters"),
       raw_dir: path.join(landuse_dir, "1.raw_data"),
       steering_dir: path.join(landuse_dir, "steering", indicator_id),
       steering_root: path.join(landuse_dir, "steering"),

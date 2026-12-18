@@ -191,23 +191,21 @@ async function main (arg0_options) {
 
   let buildOutputTargets = (arg0_y) => {
     let targets = [
-      path.join(rasters_dir, `temperature_${arg0_y}.png`),
-      path.join(rasters_dir, `precipitation_${arg0_y}.png`),
-      path.join(rasters_dir, "precipitation", "annual", `precipitation_annual_${arg0_y}.png`),
-      path.join(rasters_dir, "temperature", "annual", `temperature_annual_${arg0_y}.png`),
+      path.join(rasters_dir, "precipitation", `precipitation_annual_${arg0_y}.png`),
+      path.join(rasters_dir, "temperature", `temperature_annual_${arg0_y}.png`),
     ];
     for (let mo = 0; mo < MONTH_KEYS.length; mo++) {
       let mk = MONTH_KEYS[mo];
-      targets.push(path.join(rasters_dir, "precipitation", mk, `precipitation_${mk}_${arg0_y}.png`));
-      targets.push(path.join(rasters_dir, "temperature", mk, `temperature_${mk}_${arg0_y}.png`));
+      targets.push(path.join(rasters_dir, "precipitation", `precipitation_${mk}_${arg0_y}.png`));
+      targets.push(path.join(rasters_dir, "temperature", `temperature_${mk}_${arg0_y}.png`));
     }
     let metrics = ["aet", "pet"];
     for (let mi = 0; mi < metrics.length; mi++) {
       let metric = metrics[mi];
-      targets.push(path.join(rasters_dir, "evapotranspiration", metric, "annual", `evapotranspiration_${metric}_annual_${arg0_y}.png`));
+      targets.push(path.join(rasters_dir, "evapotranspiration", `evapotranspiration_${metric}_annual_${arg0_y}.png`));
       for (let mo = 0; mo < MONTH_KEYS.length; mo++) {
         let mk = MONTH_KEYS[mo];
-        targets.push(path.join(rasters_dir, "evapotranspiration", metric, mk, `evapotranspiration_${metric}_${mk}_${arg0_y}.png`));
+        targets.push(path.join(rasters_dir, "evapotranspiration", `evapotranspiration_${metric}_${mk}_${arg0_y}.png`));
       }
     }
     return targets;
@@ -317,8 +315,6 @@ async function main (arg0_options) {
   console.log(`[C1_continuous] Exporting ${todo.length}/${years.length} timesteps (T, P, AET & PET monthly+annual)...`);
 
   try {
-    let temp_grid = new Float32Array(TOTAL_5M);
-    let precip_grid = new Float32Array(TOTAL_5M);
     let et_grid = new Float32Array(TOTAL_5M);
 
     for (let i = 0; i < todo.length; i++) {
@@ -401,11 +397,11 @@ async function main (arg0_options) {
         applyBeyer2020AfricaIntegration(y, t_land, p_land, land_idx_list, wc, beyer, cfg);
 
       let needs_et = force || ["aet", "pet"].some((arg0_m) => {
-        let ann_p = path.join(rasters_dir, "evapotranspiration", arg0_m, "annual", `evapotranspiration_${arg0_m}_annual_${y}.png`);
+        let ann_p = path.join(rasters_dir, "evapotranspiration", `evapotranspiration_${arg0_m}_annual_${y}.png`);
         if (!fs.existsSync(ann_p) || fs.statSync(ann_p).size <= 1000)
           return true;
         return MONTH_KEYS.some((arg1_mk) => {
-          let mp = path.join(rasters_dir, "evapotranspiration", arg0_m, arg1_mk, `evapotranspiration_${arg0_m}_${arg1_mk}_${y}.png`);
+          let mp = path.join(rasters_dir, "evapotranspiration", `evapotranspiration_${arg0_m}_${arg1_mk}_${y}.png`);
           return !fs.existsSync(mp) || fs.statSync(mp).size <= 1000;
         });
       });
@@ -414,11 +410,8 @@ async function main (arg0_options) {
       //1. Temperature & Precipitation (ocean = NaN)
       let precip_ann = new Float32Array(n_land);
       let temp_ann = new Float32Array(n_land);
-      temp_grid.fill(Number.NaN);
-      precip_grid.fill(Number.NaN);
       for (let li = 0; li < n_land; li++) {
         let p_acc = 0.0;
-        let px = land_idx_list[li];
         let t_acc = 0.0;
         for (let mo = 0; mo < 12; mo++) {
           t_acc += t_land[mo][li];
@@ -427,8 +420,6 @@ async function main (arg0_options) {
         let t_mean = t_acc/12.0;
         precip_ann[li] = p_acc;
         temp_ann[li] = t_mean;
-        temp_grid[px] = t_mean;
-        precip_grid[px] = p_acc;
       }
 
       let write_jobs = [];
@@ -449,47 +440,24 @@ async function main (arg0_options) {
         );
       };
 
-      let flat_t_path = path.join(rasters_dir, `temperature_${y}.png`);
-      let flat_p_path = path.join(rasters_dir, `precipitation_${y}.png`);
-      if (force || !fs.existsSync(flat_t_path) || fs.statSync(flat_t_path).size <= 1000) {
-        write_jobs.push(
-          hc.encodeFloat32GeoPNG(flat_t_path, new Float32Array(temp_grid), {
-            compression_level: 1,
-            height: GRID_H,
-            preserve_nan: true,
-            width: GRID_W,
-          })
-        );
-      }
-      if (force || !fs.existsSync(flat_p_path) || fs.statSync(flat_p_path).size <= 1000) {
-        write_jobs.push(
-          hc.encodeFloat32GeoPNG(flat_p_path, new Float32Array(precip_grid), {
-            compression_level: 1,
-            height: GRID_H,
-            preserve_nan: true,
-            width: GRID_W,
-          })
-        );
-      }
-
       queueEncode(
-        path.join(rasters_dir, "precipitation", "annual", `precipitation_annual_${y}.png`),
+        path.join(rasters_dir, "precipitation", `precipitation_annual_${y}.png`),
         precip_ann,
         1.0
       );
       queueEncode(
-        path.join(rasters_dir, "temperature", "annual", `temperature_annual_${y}.png`),
+        path.join(rasters_dir, "temperature", `temperature_annual_${y}.png`),
         temp_ann,
         1.0
       );
       if (et_res) {
         queueEncode(
-          path.join(rasters_dir, "evapotranspiration", "pet", "annual", `evapotranspiration_pet_annual_${y}.png`),
+          path.join(rasters_dir, "evapotranspiration", `evapotranspiration_pet_annual_${y}.png`),
           et_res.pet_ann,
           1.0
         );
         queueEncode(
-          path.join(rasters_dir, "evapotranspiration", "aet", "annual", `evapotranspiration_aet_annual_${y}.png`),
+          path.join(rasters_dir, "evapotranspiration", `evapotranspiration_aet_annual_${y}.png`),
           et_res.aet_ann,
           1.0
         );
@@ -499,23 +467,23 @@ async function main (arg0_options) {
         let mk = MONTH_KEYS[mo];
         let ann_scale = 365.0/DAYS_IN_MONTH[mo];
         queueEncode(
-          path.join(rasters_dir, "precipitation", mk, `precipitation_${mk}_${y}.png`),
+          path.join(rasters_dir, "precipitation", `precipitation_${mk}_${y}.png`),
           p_land[mo],
           ann_scale
         );
         queueEncode(
-          path.join(rasters_dir, "temperature", mk, `temperature_${mk}_${y}.png`),
+          path.join(rasters_dir, "temperature", `temperature_${mk}_${y}.png`),
           t_land[mo],
           1.0
         );
         if (et_res) {
           queueEncode(
-            path.join(rasters_dir, "evapotranspiration", "pet", mk, `evapotranspiration_pet_${mk}_${y}.png`),
+            path.join(rasters_dir, "evapotranspiration", `evapotranspiration_pet_${mk}_${y}.png`),
             et_res.pet_m[mo],
             ann_scale
           );
           queueEncode(
-            path.join(rasters_dir, "evapotranspiration", "aet", mk, `evapotranspiration_aet_${mk}_${y}.png`),
+            path.join(rasters_dir, "evapotranspiration", `evapotranspiration_aet_${mk}_${y}.png`),
             et_res.aet_m[mo],
             ann_scale
           );

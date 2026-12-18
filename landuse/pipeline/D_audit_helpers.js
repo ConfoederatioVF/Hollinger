@@ -917,7 +917,7 @@ class D_AuditHelpers {
         missing_pngs++;
     }
     if (missing_pngs > 0)
-      findings.push(`Missing ${missing_pngs} GeoPNG(s) in landuse/3.rasters/${ind_cfg.id}/ (found ${present_pngs}/219)`);
+      findings.push(`Missing ${missing_pngs} GeoPNG(s) in landuse/3.rasters/ (${ind_cfg.geopng_prefix}*, found ${present_pngs}/219)`);
 
     for (let i = 0; i < rt_years.length; i++) {
       let yr = rt_years[i];
