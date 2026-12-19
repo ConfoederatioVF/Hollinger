@@ -38,6 +38,20 @@
     ancient_cutoff_year: 1700,
   },
 
+  //Metric Euclidean + DEM orographic coastal blending parameters for global continuous T/P rasters
+  coastal_blend: {
+    barrier_relief_weight: 0.65,
+    barrier_search_cells: 2,
+    coast_smooth_passes: 6,
+    island_mass_cells: 4,
+    island_mass_half_sat: 0.45,
+    max_distance_km: 55.0,
+    max_island_temp_delta_c: 1.8,
+    min_cos_lat: 0.08,
+    precip_orographic_scale_m: 380.0,
+    temp_orographic_scale_m: 1100.0,
+  },
+
   //Regional Africa/Sahara/Arabia Holocene paleoclimate integration using Beyer, Krapp & Manica (2020)
   //0.5 deg monthly HadCM3 bias-corrected to WorldClim/CRU, seamlessly blended over Africa-Arabia and faded out before 1850 AD.
   beyer2020_africa_integration: {

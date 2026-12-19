@@ -17,12 +17,10 @@ let {
 let DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 let GRID_H = 2160;
 let GRID_W = 4320;
+let KM_PER_CELL_LAT = 111.195/12.0;
 let MID_DOY = [15.5, 45.0, 74.5, 105.0, 135.5, 166.0, 196.5, 227.5, 258.0, 288.5, 319.0, 349.5];
 let MONTH_KEYS = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"];
 let TOTAL_5M = GRID_W*GRID_H;
-let COAST_BLEND_STEPS = 18;
-let DR_8 = [-1, -1, 0, 1, 1, 1, 0, -1];
-let DC_8 = [0, 1, 1, 1, 0, -1, -1, -1];
 
 /**
  * Computes solar daylength rows (`hours/day`) per latitude row for all 12 months.
@@ -393,8 +391,154 @@ function buildPost1990ZonalCruAnomalies (arg0_cru, arg1_la_1990, arg2_lat_5m) {
 
 
 /**
- * Blends land T/P smoothly offshore across `COAST_BLEND_STEPS` steps into global oceanic T/P,
- * leaving every contemporaneous land pixel invariant.
+ * Computes exact longitude-periodic metric Euclidean distance (`km`) and nearest land pixel index
+ * for every grid cell using a 2D separable Felzenszwalb-Huttenlocher parabolic lower envelope
+ * weighted by longitudinal `cos(lat)` metric spacing.
+ * @alias climate_C1.computeMetricPeriodicCoastEDT
+ *
+ * @param {Float32Array|Uint8Array} arg0_la
+ * @param {Float32Array} arg1_lat_5m
+ * @param {number} arg2_limit_km
+ * @param {number} arg3_min_cos_lat
+ * @param {Object} arg4_scratch
+ *
+ * @returns {{ dist_km: Float32Array, nearest_land_px: Int32Array }}
+ */
+function computeMetricPeriodicCoastEDT (arg0_la, arg1_lat_5m, arg2_limit_km, arg3_min_cos_lat, arg4_scratch) {
+  //Convert from parameters
+  let la = arg0_la;
+  let lat_5m = arg1_lat_5m;
+  let limit_km = arg2_limit_km;
+  let min_cos_lat = arg3_min_cos_lat;
+  let scratch = arg4_scratch;
+
+  //Declare local instance variables
+  let d1_km2 = scratch.d1_km2;
+  let dist_km = scratch.dist_km;
+  let f_ext = scratch.f_ext;
+  let g_sr = scratch.g_sr;
+  let INF = 1e12;
+  let nearest_land_px = scratch.nearest_land_px;
+  let src_r = scratch.src_r;
+  let sy = KM_PER_CELL_LAT;
+  let sy2 = sy*sy;
+  let v = scratch.edt_v;
+  let z = scratch.edt_z;
+
+  //Pass 1: exact 1D vertical distance squared (km^2) per column tracking nearest land row
+  for (let c = 0; c < GRID_W; c++) {
+    let last_land = -1;
+    for (let r = 0; r < GRID_H; r++) {
+      let idx = r*GRID_W + c;
+      if (la[idx] !== 0) last_land = r;
+      if (last_land >= 0) {
+        let dr = r - last_land;
+        d1_km2[idx] = dr*dr*sy2;
+        src_r[idx] = last_land;
+      } else {
+        d1_km2[idx] = INF;
+        src_r[idx] = -1;
+      }
+    }
+
+    last_land = -1;
+    for (let r = GRID_H - 1; r >= 0; r--) {
+      let idx = r*GRID_W + c;
+      if (la[idx] !== 0) last_land = r;
+      if (last_land >= 0) {
+        let dr = last_land - r;
+        let d2 = dr*dr*sy2;
+        if (d2 < d1_km2[idx]) {
+          d1_km2[idx] = d2;
+          src_r[idx] = last_land;
+        }
+      }
+    }
+  }
+
+  //Pass 2: exact 1D longitude-periodic parabolic lower envelope per row in metric km^2
+  for (let r = 0; r < GRID_H; r++) {
+    let cos_lat = Math.max(min_cos_lat, Math.cos(lat_5m[r]*Math.PI/180.0));
+    let inv_sx2 = 1.0/(sy2*cos_lat*cos_lat);
+    let pad = Math.min(GRID_W >> 1, Math.ceil(limit_km/(sy*cos_lat)) + 2);
+    let ext_w = GRID_W + 2*pad;
+    let row_off = r*GRID_W;
+    let sx2 = sy2*cos_lat*cos_lat;
+
+    for (let q = 0; q < ext_w; q++) {
+      let sc = q - pad;
+      if (sc < 0) sc += GRID_W;
+      else if (sc >= GRID_W) sc -= GRID_W;
+      let idx = row_off + sc;
+      let val = d1_km2[idx];
+      f_ext[q] = (val < INF*0.5) ? val*inv_sx2 : INF;
+      g_sr[q] = src_r[idx];
+    }
+
+    let k = -1;
+
+    for (let q = 0; q < ext_w; q++) {
+      let fq = f_ext[q];
+      if (fq >= INF*0.5) continue;
+      if (k < 0) {
+        k = 0;
+        v[0] = q;
+        z[0] = -INF;
+        z[1] = INF;
+        continue;
+      }
+      let s = ((fq + q*q) - (f_ext[v[k]] + v[k]*v[k]))/(2*q - 2*v[k]);
+      while (k > 0 && s <= z[k]) {
+        k--;
+        s = ((fq + q*q) - (f_ext[v[k]] + v[k]*v[k]))/(2*q - 2*v[k]);
+      }
+      k++;
+      v[k] = q;
+      z[k] = s;
+      z[k + 1] = INF;
+    }
+
+    if (k < 0) {
+      for (let c = 0; c < GRID_W; c++) {
+        let out_idx = row_off + c;
+        dist_km[out_idx] = 1e6;
+        nearest_land_px[out_idx] = -1;
+      }
+      continue;
+    }
+
+    let kk = 0;
+    for (let c = 0; c < GRID_W; c++) {
+      let q_pos = c + pad;
+      while (z[kk + 1] < q_pos) kk++;
+      let best_q = v[kk];
+      let dc = q_pos - best_q;
+      let d2_col = dc*dc + f_ext[best_q];
+      let out_idx = row_off + c;
+
+      if (d2_col < INF*0.5 && g_sr[best_q] >= 0) {
+        let nc = best_q - pad;
+        if (nc < 0) nc += GRID_W;
+        else if (nc >= GRID_W) nc -= GRID_W;
+        dist_km[out_idx] = Math.sqrt(d2_col*sx2);
+        nearest_land_px[out_idx] = g_sr[best_q]*GRID_W + nc;
+      } else {
+        dist_km[out_idx] = 1e6;
+        nearest_land_px[out_idx] = -1;
+      }
+    }
+  }
+
+  //Return statement
+  return { dist_km: dist_km, nearest_land_px: nearest_land_px };
+}
+
+
+/**
+ * Blends land T/P organically offshore using longitude-periodic metric Euclidean distance,
+ * DEM elevation / orographic barrier attenuation (preventing highland precipitation and steep
+ * island microclimates from bleeding artificially over open sea), and sea-only isotropic
+ * harmonic smoothing to eliminate Voronoi/diagonal creases while leaving every land pixel invariant.
  * @alias climate_C1.populateGlobalFieldsWithCoastBlend
  */
 function populateGlobalFieldsWithCoastBlend (
@@ -409,7 +553,9 @@ function populateGlobalFieldsWithCoastBlend (
   arg8_p_ocean_m,
   arg9_t_full,
   arg10_p_full,
-  arg11_scratch
+  arg11_scratch,
+  arg12_lat_5m,
+  arg13_blend_cfg
 ) {
   //Convert from parameters
   let la = arg0_la;
@@ -424,73 +570,122 @@ function populateGlobalFieldsWithCoastBlend (
   let t_full = arg9_t_full;
   let p_full = arg10_p_full;
   let scratch = arg11_scratch;
+  let lat_5m = arg12_lat_5m;
+  let bcfg = arg13_blend_cfg ? arg13_blend_cfg : {};
 
   //Declare local instance variables
-  let bfs_q = scratch.bfs_q;
-  let coast_li = scratch.coast_li;
-  let d_coast = scratch.d_coast;
+  let band_outer_km = 0.0;
+  let band_px = [];
+  let barrier_relief_weight = (bcfg.barrier_relief_weight !== undefined) ? Number(bcfg.barrier_relief_weight) : 0.65;
+  let barrier_search_cells = (bcfg.barrier_search_cells !== undefined) ? Number(bcfg.barrier_search_cells) : 2;
+  let coast_land_px = [];
+  let coast_smooth_passes = (bcfg.coast_smooth_passes !== undefined) ? Number(bcfg.coast_smooth_passes) : 6;
+  let cos_lat_row = scratch.cos_lat_row;
+  let f_land_coast = scratch.f_land_coast;
+  let island_mass_cells = (bcfg.island_mass_cells !== undefined) ? Number(bcfg.island_mass_cells) : 4;
+  let island_mass_half_sat = (bcfg.island_mass_half_sat !== undefined) ? Number(bcfg.island_mass_half_sat) : 0.45;
   let land_pos_map = scratch.land_pos_map;
+  let max_distance_km = (bcfg.max_distance_km !== undefined) ? Number(bcfg.max_distance_km) : 55.0;
+  let max_island_temp_delta_c = (bcfg.max_island_temp_delta_c !== undefined) ? Number(bcfg.max_island_temp_delta_c) : 2.5;
+  let min_cos_lat = (bcfg.min_cos_lat !== undefined) ? Number(bcfg.min_cos_lat) : 0.08;
   let n_land = land_idx_list.length;
-  let head = 0;
-  let tail = 0;
+  let p_coast_smooth = scratch.p_coast_smooth;
+  let precip_oro_scale = (bcfg.precip_orographic_scale_m !== undefined) ? Number(bcfg.precip_orographic_scale_m) : 380.0;
+  let r_eff_p = scratch.r_eff_p;
+  let r_eff_t = scratch.r_eff_t;
+  let smooth_tmp_p = scratch.smooth_tmp_p;
+  let smooth_tmp_t = scratch.smooth_tmp_t;
+  let t_csl_coast = scratch.t_csl_coast;
+  let temp_oro_scale = (bcfg.temp_orographic_scale_m !== undefined) ? Number(bcfg.temp_orographic_scale_m) : 1100.0;
+  let z_total = scratch.z_total;
 
+  //Function body
+  band_outer_km = max_distance_km + 18.0;
   land_pos_map.fill(-1);
-  d_coast.fill(255);
-  coast_li.fill(-1);
+
+  for (let r = 0; r < GRID_H; r++)
+    cos_lat_row[r] = Math.max(min_cos_lat, Math.cos(lat_5m[r]*Math.PI/180.0));
 
   for (let li = 0; li < n_land; li++) {
     let px = land_idx_list[li];
     land_pos_map[px] = li;
-    d_coast[px] = 0;
+    let zv = wc_z_base[px] + (dz_res ? dz_res[px] : 0.0);
+    z_total[px] = (zv > 0.0) ? zv : 0.0;
   }
 
-  //Seed direct coastal sea neighbours around all contemporaneous land pixels
-  for (let li = 0; li < n_land; li++) {
-    let px = land_idx_list[li];
-    let r = (px/GRID_W) | 0;
-    let c = px - r*GRID_W;
+  //1. Compute exact longitude-periodic metric Euclidean coastal distance (km)
+  let { dist_km, nearest_land_px } = computeMetricPeriodicCoastEDT(la, lat_5m, band_outer_km, min_cos_lat, scratch);
 
-    for (let k = 0; k < 8; k++) {
-      let nr = r + DR_8[k];
-      if (nr < 0 || nr >= GRID_H) continue;
-      let nc = c + DC_8[k];
-      if (nc < 0) nc += GRID_W;
-      else if (nc >= GRID_W) nc -= GRID_W;
-      let nb = nr*GRID_W + nc;
-      if (d_coast[nb] === 255) {
-        d_coast[nb] = 1;
-        coast_li[nb] = li;
-        bfs_q[tail++] = nb;
+  //2. Collect active coastal sea band pixels and referenced coastal land pixels
+  let coast_seen = scratch.coast_seen;
+  coast_seen.fill(0);
+
+  for (let p = 0; p < TOTAL_5M; p++) {
+    if (la[p] !== 0) continue;
+    let dk = dist_km[p];
+    if (dk > 0.0 && dk <= band_outer_km) {
+      band_px.push(p);
+      let cpx = nearest_land_px[p];
+      if (cpx >= 0 && coast_seen[cpx] === 0) {
+        coast_seen[cpx] = 1;
+        coast_land_px.push(cpx);
       }
     }
   }
 
-  //Propagate coastal blend distance up to COAST_BLEND_STEPS offshore
-  while (head < tail) {
-    let curr = bfs_q[head++];
-    let curr_d = d_coast[curr];
-    if (curr_d >= COAST_BLEND_STEPS) continue;
-    let next_d = curr_d + 1;
-    let cli = coast_li[curr];
-    let r = (curr/GRID_W) | 0;
-    let c = curr - r*GRID_W;
+  //3. Compute DEM elevation, backing mountain barrier height, and local landmass fraction per coastal land cell
+  let mass_step_lat = Math.max(1, Math.round(island_mass_cells/2.0));
+  for (let ci = 0; ci < coast_land_px.length; ci++) {
+    let cpx = coast_land_px[ci];
+    let r = (cpx/GRID_W) | 0;
+    let c = cpx - r*GRID_W;
+    let z_coast = z_total[cpx];
+    let z_bar = z_coast;
 
-    for (let k = 0; k < 8; k++) {
-      let nr = r + DR_8[k];
-      if (nr < 0 || nr >= GRID_H) continue;
-      let nc = c + DC_8[k];
-      if (nc < 0) nc += GRID_W;
-      else if (nc >= GRID_W) nc -= GRID_W;
-      let nb = nr*GRID_W + nc;
-      if (d_coast[nb] === 255) {
-        d_coast[nb] = next_d;
-        coast_li[nb] = cli;
-        bfs_q[tail++] = nb;
+    for (let dr = -barrier_search_cells; dr <= barrier_search_cells; dr++) {
+      let rr = r + dr;
+      if (rr < 0 || rr >= GRID_H) continue;
+      let r_off = rr*GRID_W;
+      for (let dc = -barrier_search_cells; dc <= barrier_search_cells; dc++) {
+        let cc = c + dc;
+        if (cc < 0) cc += GRID_W;
+        else if (cc >= GRID_W) cc -= GRID_W;
+        let nb = r_off + cc;
+        if (la[nb] !== 0 && z_total[nb] > z_bar)
+          z_bar = z_total[nb];
       }
     }
+
+    //Sample a 5x5 metric-balanced stencil (~ +/-37 km) to distinguish continental coasts from small oceanic islands
+    let c_step_lon = Math.max(1, Math.min(12, Math.round(mass_step_lat/Math.max(0.25, cos_lat_row[r]))));
+    let land_hits = 0;
+    let total_hits = 0;
+    for (let sr = -2; sr <= 2; sr++) {
+      let rr = r + sr*mass_step_lat;
+      if (rr < 0 || rr >= GRID_H) continue;
+      let r_off = rr*GRID_W;
+      for (let sc = -2; sc <= 2; sc++) {
+        let cc = c + sc*c_step_lon;
+        if (cc < 0) cc += GRID_W;
+        else if (cc >= GRID_W) cc -= GRID_W;
+        total_hits++;
+        if (la[r_off + cc] !== 0) land_hits++;
+      }
+    }
+
+    let f_land = (total_hits > 0) ? (land_hits/total_hits) : 0.0;
+    let mass_scale = Math.min(1.0, Math.sqrt(f_land/Math.max(0.05, island_mass_half_sat)));
+    let z_eff_p = z_coast + barrier_relief_weight*Math.max(0.0, z_bar - z_coast);
+
+    f_land_coast[cpx] = f_land;
+    r_eff_p[cpx] = max_distance_km*mass_scale*Math.exp(-z_eff_p/precip_oro_scale);
+    r_eff_t[cpx] = max_distance_km*mass_scale*Math.exp(-z_coast/temp_oro_scale);
   }
 
-  //Assemble full 4320x2160 monthly T/P rasters (land invariant; coastal cosine blend; open-ocean GCM)
+  //4. Assemble monthly global T/P fields (land invariant; metric Euclidean + DEM coastal blend + sea-band diffusion)
+  let n_band = band_px.length;
+  let n_coast = coast_land_px.length;
+
   for (let mo = 0; mo < 12; mo++) {
     let tl = t_land[mo];
     let pl = p_land[mo];
@@ -499,28 +694,123 @@ function populateGlobalFieldsWithCoastBlend (
     let tf = t_full[mo];
     let pf = p_full[mo];
 
+    //Fill baseline ocean globally and stamp invariant contemporaneous land pixels
     for (let p = 0; p < TOTAL_5M; p++) {
       if (la[p] !== 0) {
         let li = land_pos_map[p];
         tf[p] = tl[li];
         pf[p] = pl[li];
       } else {
-        let dc = d_coast[p];
-        let ocean_t = to_m[p];
-        let ocean_p = Math.max(0.0, po_m[p]);
+        tf[p] = to_m[p];
+        pf[p] = (po_m[p] > 0.0) ? po_m[p] : 0.0;
+      }
+    }
 
-        if (dc < COAST_BLEND_STEPS && coast_li[p] >= 0) {
-          let cli = coast_li[p];
-          let cpx = land_idx_list[cli];
-          let w = 0.5*(1.0 - Math.cos(Math.PI*(dc/COAST_BLEND_STEPS)));
-          let elev_corr = wc_z_base[cpx] + (dz_res ? dz_res[cpx] : 0.0);
-          let t_csl = tl[cli] + lapse*Math.max(0.0, elev_corr);
-          tf[p] = (1.0 - w)*t_csl + w*ocean_t;
-          pf[p] = Math.max(0.0, (1.0 - w)*pl[cli] + w*ocean_p);
-        } else {
-          tf[p] = ocean_t;
-          pf[p] = ocean_p;
+    //Compute elevation-weighted local coastal sea-level T and shoreline P for each coastal land pixel
+    for (let ci = 0; ci < n_coast; ci++) {
+      let cpx = coast_land_px[ci];
+      let r = (cpx/GRID_W) | 0;
+      let c = cpx - r*GRID_W;
+      let p_sum = 0.0;
+      let t_sum = 0.0;
+      let w_sum = 0.0;
+
+      for (let dr = -1; dr <= 1; dr++) {
+        let rr = r + dr;
+        if (rr < 0 || rr >= GRID_H) continue;
+        let r_off = rr*GRID_W;
+        for (let dc = -1; dc <= 1; dc++) {
+          let cc = c + dc;
+          if (cc < 0) cc += GRID_W;
+          else if (cc >= GRID_W) cc -= GRID_W;
+          let nb = r_off + cc;
+          let li = land_pos_map[nb];
+          if (li < 0) continue;
+          let zn = z_total[nb];
+          let wn = ((dr === 0 && dc === 0) ? 2.0 : 1.0)/(1.0 + zn/400.0);
+          t_sum += wn*(tl[li] + lapse*zn);
+          p_sum += wn*pl[li];
+          w_sum += wn;
         }
+      }
+
+      if (w_sum > 0.0) {
+        t_csl_coast[cpx] = t_sum/w_sum;
+        p_coast_smooth[cpx] = Math.max(0.0, p_sum/w_sum);
+      } else {
+        let li = land_pos_map[cpx];
+        t_csl_coast[cpx] = tl[li] + lapse*z_total[cpx];
+        p_coast_smooth[cpx] = Math.max(0.0, pl[li]);
+      }
+    }
+
+    //Initialise coastal sea band via smooth metric Euclidean cosine transition modulated by DEM & landmass
+    for (let bi = 0; bi < n_band; bi++) {
+      let p = band_px[bi];
+      let cpx = nearest_land_px[p];
+      if (cpx < 0) continue;
+
+      let dk = dist_km[p];
+      let ocean_t = to_m[p];
+      let ocean_p = (po_m[p] > 0.0) ? po_m[p] : 0.0;
+      let rp = r_eff_p[cpx];
+      let rt = r_eff_t[cpx];
+
+      if (rt > 1.5 && dk < rt) {
+        let t_target = t_csl_coast[cpx];
+        let fl = f_land_coast[cpx];
+        if (fl < 0.25) {
+          let island_damp = 1.0 - fl/0.25;
+          let dt = t_target - ocean_t;
+          let dt_cap = max_island_temp_delta_c*Math.tanh(dt/max_island_temp_delta_c);
+          t_target = ocean_t + (1.0 - island_damp)*dt + island_damp*dt_cap;
+        }
+        let wt = 0.5*(1.0 - Math.cos(Math.PI*(dk/rt)));
+        tf[p] = (1.0 - wt)*t_target + wt*ocean_t;
+      }
+
+      if (rp > 1.5 && dk < rp) {
+        let wp = 0.5*(1.0 - Math.cos(Math.PI*(dk/rp)));
+        pf[p] = Math.max(0.0, (1.0 - wp)*p_coast_smooth[cpx] + wp*ocean_p);
+      }
+    }
+
+    //Run isotropic sea-only 9-point Gaussian diffusion strictly within the coastal sea apron to remove Voronoi/X-seams
+    for (let pass = 0; pass < coast_smooth_passes; pass++) {
+      for (let bi = 0; bi < n_band; bi++) {
+        let p = band_px[bi];
+        let r = (p/GRID_W) | 0;
+        let c = p - r*GRID_W;
+        let acc_p = 4.0*pf[p];
+        let acc_t = 4.0*tf[p];
+        let acc_w = 4.0;
+
+        for (let dr = -1; dr <= 1; dr++) {
+          let rr = r + dr;
+          if (rr < 0 || rr >= GRID_H) continue;
+          let r_off = rr*GRID_W;
+          for (let dc = -1; dc <= 1; dc++) {
+            if (dr === 0 && dc === 0) continue;
+            let cc = c + dc;
+            if (cc < 0) cc += GRID_W;
+            else if (cc >= GRID_W) cc -= GRID_W;
+            let nb = r_off + cc;
+            if (la[nb] !== 0) continue;
+            let w_nb = (dr === 0 || dc === 0) ? 2.0 : 1.0;
+            acc_t += w_nb*tf[nb];
+            acc_p += w_nb*pf[nb];
+            acc_w += w_nb;
+          }
+        }
+
+        smooth_tmp_t[bi] = acc_t/acc_w;
+        smooth_tmp_p[bi] = acc_p/acc_w;
+      }
+
+      for (let bi = 0; bi < n_band; bi++) {
+        let p = band_px[bi];
+        tf[p] = smooth_tmp_t[bi];
+        pf[p] = smooth_tmp_p[bi];
       }
     }
   }
@@ -548,8 +838,11 @@ async function main (arg0_options) {
   let force = Boolean(options.force);
   let force_tp = Boolean(options.force_tp);
   let from_year = (options.from_year !== undefined && options.from_year !== null) ? Number(options.from_year) : null;
+  let only_years = (Array.isArray(options.only_years) && options.only_years.length > 0) ? new Set(options.only_years.map(Number)) : null;
   let paths = hc.resolvePaths("climate");
   let rasters_dir = paths.rasters_dir;
+  let shard_idx = (options.shard_idx !== undefined && options.shard_idx !== null) ? Number(options.shard_idx) : null;
+  let shard_total = (options.shard_total !== undefined && options.shard_total !== null) ? Number(options.shard_total) : null;
   let t_start = Date.now();
   let todo = [];
   let years = hc.getTimestepYears();
@@ -584,6 +877,8 @@ async function main (arg0_options) {
   //Function body
   for (let ti = 0; ti < years.length; ti++) {
     let y = years[ti];
+    if (only_years && !only_years.has(y)) continue;
+    if (shard_total && shard_total > 1 && (ti % shard_total) !== shard_idx) continue;
     let in_range = (from_year !== null && y >= from_year);
     let tp_expected = buildTpTargets(y);
     let et_expected = buildEtTargets(y);
@@ -727,11 +1022,27 @@ async function main (arg0_options) {
     let p_full = Array.from({ length: 12 }, () => new Float32Array(TOTAL_5M));
     let t_ann_full = new Float32Array(TOTAL_5M);
     let t_full = Array.from({ length: 12 }, () => new Float32Array(TOTAL_5M));
+    let max_ext_w = GRID_W*2;
     let scratch = {
-      bfs_q: new Int32Array(TOTAL_5M),
-      coast_li: new Int32Array(TOTAL_5M),
-      d_coast: new Uint8Array(TOTAL_5M),
-      land_pos_map: new Int32Array(TOTAL_5M)
+      coast_seen: new Uint8Array(TOTAL_5M),
+      cos_lat_row: new Float32Array(GRID_H),
+      d1_km2: new Float64Array(TOTAL_5M),
+      dist_km: new Float32Array(TOTAL_5M),
+      edt_v: new Int32Array(max_ext_w),
+      edt_z: new Float64Array(max_ext_w + 1),
+      f_ext: new Float64Array(max_ext_w),
+      f_land_coast: new Float32Array(TOTAL_5M),
+      g_sr: new Int32Array(max_ext_w),
+      land_pos_map: new Int32Array(TOTAL_5M),
+      nearest_land_px: new Int32Array(TOTAL_5M),
+      p_coast_smooth: new Float32Array(TOTAL_5M),
+      r_eff_p: new Float32Array(TOTAL_5M),
+      r_eff_t: new Float32Array(TOTAL_5M),
+      smooth_tmp_p: new Float32Array(TOTAL_5M),
+      smooth_tmp_t: new Float32Array(TOTAL_5M),
+      src_r: new Int32Array(TOTAL_5M),
+      t_csl_coast: new Float32Array(TOTAL_5M),
+      z_total: new Float32Array(TOTAL_5M),
     };
 
     for (let i = 0; i < todo.length; i++) {
@@ -863,7 +1174,9 @@ async function main (arg0_options) {
         ocean_fields.p_ocean_m,
         t_full,
         p_full,
-        scratch
+        scratch,
+        lat_5m,
+        cfg.coastal_blend
       );
 
       for (let p = 0; p < TOTAL_5M; p++) {
@@ -963,9 +1276,10 @@ async function main (arg0_options) {
         }
       }
 
-      //Flush writes in batches of 16 concurrent sharp PNG encoders
-      for (let b = 0; b < write_jobs.length; b += 16)
-        await Promise.all(write_jobs.slice(b, b + 16));
+      //Flush writes in bounded concurrent batches (respecting geopng_compute limits when sharded)
+      let batch_sz = (shard_total && shard_total > 1) ? Math.max(2, Math.floor(16/shard_total)) : 16;
+      for (let b = 0; b < write_jobs.length; b += batch_sz)
+        await Promise.all(write_jobs.slice(b, b + batch_sz));
 
       if ((i + 1) % 10 === 0 || i === todo.length - 1)
         console.log(`[C1_continuous] Exported ${i + 1}/${todo.length} (year ${y}) in ${((Date.now() - t_start)/1000).toFixed(1)}s`);
@@ -982,6 +1296,7 @@ module.exports = {
   buildDaylengthByMonth: buildDaylengthByMonth,
   buildPost1990ZonalCruAnomalies: buildPost1990ZonalCruAnomalies,
   computeLandPetAndAet: computeLandPetAndAet,
+  computeMetricPeriodicCoastEDT: computeMetricPeriodicCoastEDT,
   main: main,
   populateGlobalFieldsWithCoastBlend: populateGlobalFieldsWithCoastBlend,
 };
@@ -989,7 +1304,25 @@ module.exports = {
 if (require.main === module) {
   let force = process.argv.includes("--force");
   let force_tp = process.argv.includes("--force-tp");
-  main({ force: force, force_tp: force_tp }).catch((arg0_err) => {
+  let shard_arg = process.argv.find((arg0_a) => arg0_a.startsWith("--shard="));
+  let shard_idx = null;
+  let shard_total = null;
+  if (shard_arg) {
+    let parts = shard_arg.slice(8).split("/").map(Number);
+    if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1]) && parts[1] > 1) {
+      shard_idx = parts[0];
+      shard_total = parts[1];
+    }
+  }
+  let years_arg = process.argv.find((arg0_a) => arg0_a.startsWith("--years="));
+  let only_years = years_arg ? years_arg.slice(8).split(",").map(Number).filter(Number.isFinite) : null;
+  main({
+    force: force,
+    force_tp: force_tp,
+    only_years: only_years,
+    shard_idx: shard_idx,
+    shard_total: shard_total
+  }).catch((arg0_err) => {
     console.error("[C1_continuous] Failed:", arg0_err);
     process.exit(1);
   });
