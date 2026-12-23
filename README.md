@@ -85,6 +85,9 @@ All biome and climate NetCDF files are encoded as integer classification schemes
 - `evapotranspiration/evapotranspiration_<metric>_<month>_<year>.png`: Potential Evapotranspiration (**PET**) or Actual Evapotranspiration (**AET**), mm/yr (`aet`/`pet`; monthly `01`-`12` and `annual`).
 - `precipitation/precipitation_<month>_<year>.png`: Global precipitation (in millimetres), monthly (`01`-`12`, annualised) and `annual`, mm/yr.
 - `temperature/temperature_<month>_<year>.png`: 2m surface air temperature at mean monthly (`01`-`12`) and `annual` resolution, °C.
+
+**Ecology (float32):**
+
 - `carrying_capacity/k_eff_<year>.png`: Estimated Carrying Capacity, ihb/km^2 (Substrata Viscount; 17 canonical epochs, 10000BC-2000AD).
 - `water_availability/w_eff_<year>.png`: Water Availability, Effective Moisture Index (0-1, AET/PET) (Substrata Viscount; 17 canonical epochs, 10000BC-2000AD).
 
