@@ -175,7 +175,7 @@ Carrying capacity uses three food-production pathways ($`K_{\mathrm{eff}} = K_{\
 
 ### Köppen-Geiger Climate
 
-Climate classification across 10000BC-2026AD following [Peel et al. (2007)](https://doi.org/10.5194/hess-11-1633-2007), downscaled onto Hollinger's land surface indicators.
+Climate classification taken from [Peel et al. (2007)](https://doi.org/10.5194/hess-11-1633-2007) and fitted onto land surface indicators.
 
 <details>
   <summary>Methodology</summary>
