@@ -151,8 +151,8 @@ See **Water availability** for more information on assessed effective precipitat
 
 Carrying capacity is zero unless the cell is ice-free land, the epoch is on or after archaeological human arrival for remote oceanic islands, the climate is not `EF`, elevation lies below the latitude-dependent permanent snowline (LDPS), and arctic warmth exceeds thermal viability (AWTV). Cells <0,003ihb/km^2 are effectively uninhabitable.
 
-- AWTV: $f_{\mathrm{arc}} = \mathrm{smoothstep}(T_{\mathrm{hot}},\, 2{,}0,\, 5{,}5) \cdot \mathrm{smoothstep}(\mathrm{GDD}_0,\, 100,\, 280) > 0{,}02$, where $T_{\mathrm{hot}}$ is the warmest-month temperature and $\mathrm{GDD}_0$ is annual growing degree-days >0 deg C.
-- LDPS: $z_{\mathrm{mean}} < \mathrm{clamp}(4900 - 70\max(0,\, \lvert\mathrm{lat}\rvert - 28),\, 1400,\, 4900)$, where $z_{\mathrm{mean}}$ is mean elevation in metres.
+- AWTV: $`f_{\mathrm{arc}} = \mathrm{smoothstep}(T_{\mathrm{hot}},\, 2{,}0,\, 5{,}5) \cdot \mathrm{smoothstep}(\mathrm{GDD}_0,\, 100,\, 280) \gt 0{,}02`$, where $`T_{\mathrm{hot}}`$ is the warmest-month temperature and $`\mathrm{GDD}_0`$ is annual growing degree-days >0 deg C.
+- LDPS: $`z_{\mathrm{mean}} \lt \mathrm{clamp}(4900 - 70\max(0,\, \lvert\mathrm{lat}\rvert - 28),\, 1400,\, 4900)`$, where $`z_{\mathrm{mean}}`$ is mean elevation in metres.
 
 Net Primary Productivity (NPP) takes lower moisture and temperature-limited Miami equations from [Lieth and Whittaker (1975)](https://doi.org/10.1007/978-3-642-80913-2), applying a rainforest canopy-access penalty >1360g/m^2/yr to yield NPP.
 
@@ -160,13 +160,13 @@ Net Primary Productivity (NPP) takes lower moisture and temperature-limited Miam
 <details>
   <summary>Methodology (Formulation)</summary>
 
-Carrying capacity uses three food-production pathways ($K_{\mathrm{eff}} = K_{\mathrm{fp}} + K_{\mathrm{aq}} + K_{\mathrm{ag}}$). High-altitude hypoxia tapers terrestrial terms at >3950m via $f_{\mathrm{hyp}} = 1 - \mathrm{smoothstep}(z_{\mathrm{mean}},\, 3950,\, \mathrm{LDPS})$.
+Carrying capacity uses three food-production pathways ($`K_{\mathrm{eff}} = K_{\mathrm{fp}} + K_{\mathrm{aq}} + K_{\mathrm{ag}}`$). High-altitude hypoxia tapers terrestrial terms at >3950m via $`f_{\mathrm{hyp}} = 1 - \mathrm{smoothstep}(z_{\mathrm{mean}},\, 3950,\, \mathrm{LDPS})`$.
 
-1. **Foraging and Pastoralism ($K_{\mathrm{fp}}$)**: Hunter-gatherer baseline $K_{\mathrm{hg}}$ scales $0{,}00038\mathrm{NPP}_s$ by growing-season months (T >=5C and $P_m + q_{\mathrm{gw}}/12 \ge 8$mm), $f_{\mathrm{hyp}}$ and drinking-water reachability (<=45 km).
-   - Where pastoralism applies, a steppe uplift adds $0{,}45\phi_{\mathrm{past,reg}} \cdot f_{\mathrm{st}} \cdot f_{\mathrm{wr}} \cdot K_{\mathrm{hg}} \cdot f_{\mathrm{hyp}}$.
-2. **Coastal and Freshwater Resources ($K_{\mathrm{aq}}$)**: Marine harvest subsidy (0,35ihb/km^2, decaying exponentially >9km inland with a 15km scale). River discharge or natural lake productivity (0,10ihb/km^2) gated by $f_{\mathrm{arc}}$ and $f_{\mathrm{hyp}}$ may be added.
-3. **Agriculture ($K_{\mathrm{ag}}$)**: Combines rainfed crop suitability, alluvial floodplain suitability $f_{\mathrm{al}}$ (discharge >=5km^3/yr, gentle slope, low elevation, drainage height at 8-32m and river proximity 18-75km), taken from structural HYDE rules.
-   - Irrigated crop productivity, an irrigation/floodplain term ($180\sqrt{\mathrm{irr}_{\mathrm{eff}} \cdot f_{\mathrm{al}}}$) and a rice-paddy uplift ($75f_{\mathrm{rice}} \cdot s_{\mathrm{ag}}$) are included as additive terms.
+1. **Foraging and Pastoralism ($`K_{\mathrm{fp}}`$):** Hunter-gatherer baseline $`K_{\mathrm{hg}}`$ scales $`0{,}00038\mathrm{NPP}_s`$ by growing-season months (T >=5C and $`P_m + q_{\mathrm{gw}}/12 \ge 8`$mm), $`f_{\mathrm{hyp}}`$ and drinking-water reachability (<=45 km).
+   - Where pastoralism applies, a steppe uplift adds $`0{,}45\phi_{\mathrm{past,reg}} \cdot f_{\mathrm{st}} \cdot f_{\mathrm{wr}} \cdot K_{\mathrm{hg}} \cdot f_{\mathrm{hyp}}`$.
+2. **Coastal and Freshwater Resources ($`K_{\mathrm{aq}}`$):** Marine harvest subsidy (0,35ihb/km^2, decaying exponentially >9km inland with a 15km scale). River discharge or natural lake productivity (0,10ihb/km^2) gated by $`f_{\mathrm{arc}}`$ and $`f_{\mathrm{hyp}}`$ may be added.
+3. **Agriculture ($`K_{\mathrm{ag}}`$):** Combines rainfed crop suitability, alluvial floodplain suitability $`f_{\mathrm{al}}`$ (discharge >=5km^3/yr, gentle slope, low elevation, drainage height at 8-32m and river proximity 18-75km), taken from structural HYDE rules.
+   - Irrigated crop productivity, an irrigation/floodplain term ($`180\sqrt{\mathrm{irr}_{\mathrm{eff}} \cdot f_{\mathrm{al}}}`$) and a rice-paddy uplift ($`75f_{\mathrm{rice}} \cdot s_{\mathrm{ag}}`$) are included as additive terms.
 
 </details>
 
@@ -186,7 +186,7 @@ Derived directly from Hollinger's downscaled monthly **Temperature** and **Preci
 Follows [Peel et al. (2007)](https://doi.org/10.5194/hess-11-1633-2007) across hemispheric summer and winter halves (April to September vs. October to March):
 
 - **Tropical (A)**: Coldest-month temperature >=18 deg C (`Af` rainforest, `Am` monsoon, `Aw` savannah).
-- **Arid (B)**: Annual rainfall < $10P_{\mathrm{thresh}}$, where $P_{\mathrm{thresh}} = 2\mathrm{MAT} + \{0,\, 14,\, 28\}$ depending on seasonality (`BW` desert < $5P_{\mathrm{thresh}}$, `BS` steppe < $10P_{\mathrm{thresh}}$).
+- **Arid (B)**: Annual rainfall < $`10P_{\mathrm{thresh}}`$, where $`P_{\mathrm{thresh}} = 2\mathrm{MAT} + \{0,\, 14,\, 28\}`$ depending on seasonality (`BW` desert < $`5P_{\mathrm{thresh}}`$, `BS` steppe < $`10P_{\mathrm{thresh}}`$).
 - **Temperate (C) and Continental (D)**: Split at coldest-month temperature >0C (`C`) vs <=0C (`D`), subdivided by dry-season timing (s/w/f) and summer warmth (a/b/c/d).
 - **Polar (E)**: Warmest-month temperature <10 deg C (`ET` tundra if >=0 deg C, `EF` frost otherwise).
 - **Land/Ice**: Glaciated cells and permanent ice shelves from **Land Surface** are classed as `EF`.
@@ -207,9 +207,9 @@ Derived from Hollinger's downscaled monthly **Temperature** and **Precipitation*
   <summary>Methodology (Classification)</summary>
 
 - **Tropical (A)**: Coldest month >=18C. Wet `Ar` has <=2mo <60mm.
-  - Monsoon `Am` satisfies $P_{\mathrm{dry}} \ge 100 - \mathrm{MAP}/25$.
+  - Monsoon `Am` satisfies $`P_{\mathrm{dry}} \ge 100 - \mathrm{MAP}/25`$.
   - Dry-summer `As` has drier summers than winters, otherwise `Aw`.
-- **Dry (B)**: Uses the aridity threshold $P_{\mathrm{thresh}} = 10(2{,}3\mathrm{MAT} - 0{,}64P_{\mathrm{winter}\%} + 41)$mm. Desert `BW` if < $0{,}5P_{\mathrm{thresh}}$, steppe `BS` if < $P_{\mathrm{thresh}}$. Split into hot (h) vs. cold (k) at >=8mo >=10C.
+- **Dry (B)**: Uses the aridity threshold $`P_{\mathrm{thresh}} = 10(2{,}3\mathrm{MAT} - 0{,}64P_{\mathrm{winter}\%} + 41)`$mm. Desert `BW` if < $`0{,}5P_{\mathrm{thresh}}`$, steppe `BS` if < $`P_{\mathrm{thresh}}`$. Split into hot (h) vs. cold (k) at >=8mo >=10C.
 - **Warm-Season Zones (C, D, E)**: Grouped by months averaging >=10C:
   - **Subtropical (C)** (8-12mo): Mediterranean `Cs` (driest summer month <30 mm and <1/3 of wettest winter month, drier summer than winter, MAP <890 mm), dry-winter `Cw` or humid `Cr`.
   - **Temperate (D)** (4-7mo): Oceanic `Do` (coldest month >0C) vs. continental `Dc` (<=0C).
@@ -226,13 +226,13 @@ Mean elevation in metres relative to contemporaneous sea level. Used as an input
 <details>
   <summary>Methodology</summary>
 
-For 1950AD-2026AD, elevation uses mean surface relief $z_{\mathrm{5m}}$ from NOAA's [ETOPO 2022](https://doi.org/10.25921/fd45-gt74) DEM.
+For 1950AD-2026AD, elevation uses mean surface relief $`z_{\mathrm{5m}}`$ from NOAA's [ETOPO 2022](https://doi.org/10.25921/fd45-gt74) DEM.
 
-Prior to 1950AD, elevation at year $t$ is computed as $z(t) = z_{\mathrm{5m}} + \Delta Z_{\mathrm{GLAC1D}}(t) + \Delta z_{\mathrm{eust}}(t)$.
+Prior to 1950AD, elevation at year $`t`$ is computed as $`z(t) = z_{\mathrm{5m}} + \Delta Z_{\mathrm{GLAC1D}}(t) + \Delta z_{\mathrm{eust}}(t)`$.
 
-Glacial-isostatic shift $\Delta Z_{\mathrm{GLAC1D}}(t) = \mathrm{HDC}(t) - \mathrm{HDC}(0\ \mathrm{ka\ BP})$ is linearly interpolated from [GLAC-1D](https://doi.org/10.1016/j.epsl.2011.09.010) at $t_{\mathrm{ka}} = (\mathrm{year} - 1950)/1000$ without zero-clamping to capture retreating ice domes and exposed continental shelves.
+Glacial-isostatic shift $`\Delta Z_{\mathrm{GLAC1D}}(t) = \mathrm{HDC}(t) - \mathrm{HDC}(0\ \mathrm{ka\ BP})`$ is linearly interpolated from [GLAC-1D](https://doi.org/10.1016/j.epsl.2011.09.010) at $`t_{\mathrm{ka}} = (\mathrm{year} - 1950)/1000`$ without zero-clamping to capture retreating ice domes and exposed continental shelves.
 
-Piecewise-linear eustatic calibration $\Delta z_{\mathrm{eust}}(t)$ (+27,0 m at 10000BC, +16,0 m at 9000BC, +7,5 m at 8000BC, +2,0 m at 7000BC, 0,0 m from 6000BC onward) is used to align early Holocene lowstands with [Lambeck et al. (2014)](https://doi.org/10.1073/pnas.1411762111) and [Grant et al. (2012)](https://doi.org/10.1038/nature11593).
+Piecewise-linear eustatic calibration $`\Delta z_{\mathrm{eust}}(t)`$ (+27,0 m at 10000BC, +16,0 m at 9000BC, +7,5 m at 8000BC, +2,0 m at 7000BC, 0,0 m from 6000BC onward) is used to align early Holocene lowstands with [Lambeck et al. (2014)](https://doi.org/10.1073/pnas.1411762111) and [Grant et al. (2012)](https://doi.org/10.1038/nature11593).
 
 </details>
 
@@ -243,12 +243,12 @@ Potential Evapotranspiration (**PET**, atmospheric water demand) or Actual Evapo
 <details>
   <summary>Methodology</summary>
 
-Computed over land using **Temperature** and **Precipitation** fields. Monthly mean daylight hours per latitude row are taken from mid-month solar declination $\delta = 0{,}4093\sin(2\pi(284 + \mathrm{DOY})/365)$, where $\mathrm{DOY}$ is day of year.
+Computed over land using **Temperature** and **Precipitation** fields. Monthly mean daylight hours per latitude row are taken from mid-month solar declination $`\delta = 0{,}4093\sin(2\pi(284 + \mathrm{DOY})/365)`$, where $`\mathrm{DOY}`$ is day of year.
 
-- Actual Evapotranspiration runs a two-year seasonal spin-up to eliminate initial snowpack bias. Precipitation falls as snow at T <=0C and melts at $\mathrm{clamp}((T + 1)/5,\, 0,\, 1)$, supplying liquid moisture $W_m = P_{\mathrm{rain}} + M_{\mathrm{snow}}$.
+- Actual Evapotranspiration runs a two-year seasonal spin-up to eliminate initial snowpack bias. Precipitation falls as snow at T <=0C and melts at $`\mathrm{clamp}((T + 1)/5,\, 0,\, 1)`$, supplying liquid moisture $`W_m = P_{\mathrm{rain}} + M_{\mathrm{snow}}`$.
   - Monthly AET uses [Zhang et al. (2004)](https://doi.org/10.1029/2003WR002710)'s Budyko-Fu formulation with a shape parameter of 2,6.
-  - $\mathrm{AET}_m = W_m \cdot (1 + \phi - (1 + \phi^{2{,}6})^{1/2{,}6})$, where $\phi = \mathrm{PET}_m/\max(1,\, W_m)$, bounded between 0 and $\mathrm{PET}_m$.
-- Potential Evapotranspiration follows [Thornthwaite (1948)](https://doi.org/10.2307/210739) using an annual heat index of $I = \sum_{m=1}^{12} \max(0,\, T_m/5)^{1{,}514}$, with a cubic exponent of $a(I)$. Monthly unadjusted PET equals $16(10T/I)^a$ for 0 < T < 26,5C, using the saturation curve $-415{,}85 + 32{,}24T - 0{,}43T^2$ from [Willmott et al. (1985)](https://doi.org/10.1002/joc.3370050602) for T >=26,5C (0 if T <=0C), scaled by $(\mathrm{daylength}/12) \cdot (N_{\mathrm{days}}/30)$.
+  - $`\mathrm{AET}_m = W_m \cdot (1 + \phi - (1 + \phi^{2{,}6})^{1/2{,}6})`$, where $`\phi = \mathrm{PET}_m/\max(1,\, W_m)`$, bounded between 0 and $`\mathrm{PET}_m`$.
+- Potential Evapotranspiration follows [Thornthwaite (1948)](https://doi.org/10.2307/210739) using an annual heat index of $`I = \sum_{m=1}^{12} \max(0,\, T_m/5)^{1{,}514}`$, with a cubic exponent of $`a(I)`$. Monthly unadjusted PET equals $`16(10T/I)^a`$ for 0 < T < 26,5C, using the saturation curve $`-415{,}85 + 32{,}24T - 0{,}43T^2`$ from [Willmott et al. (1985)](https://doi.org/10.1002/joc.3370050602) for T >=26,5C (0 if T <=0C), scaled by $`(\mathrm{daylength}/12) \cdot (N_{\mathrm{days}}/30)`$.
 
 </details>
 
@@ -265,9 +265,9 @@ Derived directly from Hollinger's downscaled monthly **Temperature** and **Preci
 <details>
   <summary>Methodology (Formulation)</summary>
 
-For every land cell, mean annual biotemperature is $T_{\mathrm{bio}} = \frac{1}{12}\sum_{m=1}^{12}\mathrm{clamp}(T_m,\, 0,\, 30)$C and total annual rainfall is $P_{\mathrm{ann}} = \sum_{m=1}^{12} P_m$ mm.
+For every land cell, mean annual biotemperature is $`T_{\mathrm{bio}} = \frac{1}{12}\sum_{m=1}^{12}\mathrm{clamp}(T_m,\, 0,\, 30)`$C and total annual rainfall is $`P_{\mathrm{ann}} = \sum_{m=1}^{12} P_m`$ mm.
 
-Cells with $T_{\mathrm{bio}} < 1{,}5$C (or glaciated in **Land Surface**) map directly to Polar desert (1). Warmer cells match their nearest hexagonal lifezone centroid (2-23, 31-38) in $\log_2 T_{\mathrm{bio}},\, \log_2 P_{\mathrm{ann}}$-space via Euclidean distance.
+Cells with $`T_{\mathrm{bio}} \lt 1{,}5`$C (or glaciated in **Land Surface**) map directly to Polar desert (1). Warmer cells match their nearest hexagonal lifezone centroid (2-23, 31-38) in $`\log_2 T_{\mathrm{bio}},\, \log_2 P_{\mathrm{ann}}`$-space via Euclidean distance.
 
 Following [Lugo et al. (1999)](https://doi.org/10.1046/j.1365-2699.1999.00329.x), Warm Temperate cells (17-23) whose coldest monthly mean stays frost-free (>=6C) shift by +7 into the matching Subtropical lifezones (24-30).
 
@@ -315,7 +315,7 @@ Ratios were run on CRU through 2025 and ingest NOAA CPC daily gauge ratios (0,05
 
 For Africa and Arabia (fading out 1AD-1850AD), [Beyer et al. (2020)](https://zenodo.org/records/7388091) monthly rainfall, an aridity-adaptive additive/multiplicative scheme (15-50mm/month transition, ratio cap. 25) was considered. Open oceans use TraCE-21ka through 1990, with post-1990 scaling by +/-5deg. CRU zonal anomalies (0,85-1,15).
 
-Merges for coastline changes used a 55km cosine transition with coastal mountain relief (380m scale, 0,65 barrier weight) and ocean-only Gaussian smoothing. Monthly totals were scaled by $365/N_{\mathrm{days}}$ into annualised totals.
+Merges for coastline changes used a 55km cosine transition with coastal mountain relief (380m scale, 0,65 barrier weight) and ocean-only Gaussian smoothing. Monthly totals were scaled by $`365/N_{\mathrm{days}}`$ into annualised totals.
 
 </details>
 
@@ -326,7 +326,7 @@ Merges for coastline changes used a 55km cosine transition with coastal mountain
 <details>
   <summary>Methodology</summary>
 
-Gaps in WorldClim 2.1 (1970-2000) are reduced to sea level (0,0065C/m lapse rate), and distance-inpainted with readjustment to local elevation. Pre-1900 anomalies are taken from TraCE-21ka (recentred to 1970-2000 via CRU offsets to repair 6000BC-5700BC Hudson Bay anomalies), with linear splicing into 30-year CRU TS v4.10 windows across 1900-1950. The model is run on CRU through 2025 and ingests 2026 [NOAA CPC](https://psl.noaa.gov/data/gridded/) daily midpoint $0{,}5(T_{\max} + T_{\min})$ and [GHCN-CAMS](https://psl.noaa.gov/data/gridded/data.ghcncams.html) anomalies (+/-15C clamp). Antarctica >60S uses TraCE-21ka.
+Gaps in WorldClim 2.1 (1970-2000) are reduced to sea level (0,0065C/m lapse rate), and distance-inpainted with readjustment to local elevation. Pre-1900 anomalies are taken from TraCE-21ka (recentred to 1970-2000 via CRU offsets to repair 6000BC-5700BC Hudson Bay anomalies), with linear splicing into 30-year CRU TS v4.10 windows across 1900-1950. The model is run on CRU through 2025 and ingests 2026 [NOAA CPC](https://psl.noaa.gov/data/gridded/) daily midpoint $`0{,}5(T_{\max} + T_{\min})`$ and [GHCN-CAMS](https://psl.noaa.gov/data/gridded/data.ghcncams.html) anomalies (+/-15C clamp). Antarctica >60S uses TraCE-21ka.
 
 Before 1950, residual GLAC-1D elevation changes apply -0,0065C/m cooling for newly deglaciated land area. [Beyer et al. (2020)](https://zenodo.org/records/7388091) monthly temperatures are factored over Africa and Arabia up to 1850AD.
 
@@ -347,10 +347,10 @@ Monthly palaeoclimate uses [TraCE-21ka](https://doi.org/10.5065/CXB5-TV56) and [
 
 For modelling rivers, runoff flows are routed using height above nearest drainage, following [Nobre et al. (2011)](https://doi.org/10.1016/j.jhydrol.2011.03.051).
 
-Water table depth from [Reinecke et al. (2023)](https://doi.org/10.5281/zenodo.7538160) and [Reinecke et al. (2024)](https://doi.org/10.1088/1748-9326/ad8587) supplies the shallow-aquifer and oasis moisture ($q_{\mathrm{wtd}}$) term, scaled across temporal epochs by $(P_{\mathrm{ep}}/P_{\mathrm{mod}})^{0{,}30}$, with a clamping envelope of 0,7-1,65.
+Water table depth from [Reinecke et al. (2023)](https://doi.org/10.5281/zenodo.7538160) and [Reinecke et al. (2024)](https://doi.org/10.1088/1748-9326/ad8587) supplies the shallow-aquifer and oasis moisture ($`q_{\mathrm{wtd}}`$) term, scaled across temporal epochs by $`(P_{\mathrm{ep}}/P_{\mathrm{mod}})^{0{,}30}`$, with a clamping envelope of 0,7-1,65.
 
-- Total effective moisture ($P_{\mathrm{eff}}$): $P_{\mathrm{ann}} \cdot f_{\mathrm{infilt}} + q_{\mathrm{surf}} + q_{\mathrm{gw}} + q_{\mathrm{wtd}} + 750f_{\mathrm{irr}}$, where $P_{\mathrm{ann}} \cdot f_{\mathrm{infilt}}$ is infiltrated rainfall and $f_{\mathrm{irr}}$ is the irrigated cropland fraction.
-- Passing $P_{\mathrm{eff}}$ and annual $\mathrm{PET}_{\mathrm{ann}}$ through the Budyko-Fu curve of [Zhang et al. (2004)](https://doi.org/10.1029/2003WR002710) yields $w_{\mathrm{eff}} = \mathrm{clamp}(\mathrm{AET}_{\mathrm{eff}}/\max(50,\, \mathrm{PET}_{\mathrm{ann}}),\, 0,\, 1)$, which is the final result.
+- Total effective moisture ($`P_{\mathrm{eff}}`$): $`P_{\mathrm{ann}} \cdot f_{\mathrm{infilt}} + q_{\mathrm{surf}} + q_{\mathrm{gw}} + q_{\mathrm{wtd}} + 750f_{\mathrm{irr}}`$, where $`P_{\mathrm{ann}} \cdot f_{\mathrm{infilt}}`$ is infiltrated rainfall and $`f_{\mathrm{irr}}`$ is the irrigated cropland fraction.
+- Passing $`P_{\mathrm{eff}}`$ and annual $`\mathrm{PET}_{\mathrm{ann}}`$ through the Budyko-Fu curve of [Zhang et al. (2004)](https://doi.org/10.1029/2003WR002710) yields $`w_{\mathrm{eff}} = \mathrm{clamp}(\mathrm{AET}_{\mathrm{eff}}/\max(50,\, \mathrm{PET}_{\mathrm{ann}}),\, 0,\, 1)`$, which is the final result.
 
 Glaciers and ice caps are not assessed for water availability.
 
