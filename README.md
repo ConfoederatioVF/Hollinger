@@ -278,7 +278,7 @@ Following [Lugo et al. (1999)](https://doi.org/10.1046/j.1365-2699.1999.00329.x)
 
 ### Land Surface
 
-Foundational three-state Earth surface reconstruction across 10000BC-2026AD (ice-free land, glaciers/permanent floating ice shelves and ocean/inland water), serving as the authoritative coastline, cryosphere and land-budget mask for all downstream Hollinger indicators.
+Land surface, as delineated between land area (+), glaciated areas (-), and sea (0). Modelled in both raster and vector form at 5-arcmin. and up to +/-30-arcsec. spatial precision respectively.
 
 <details>
   <summary>Methodology</summary>
