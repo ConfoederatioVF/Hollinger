@@ -36,8 +36,8 @@ All rasters are rendered at 4320x2160 (WGS84 Equirectangular), with 100-year tim
 
 **Metadata (float32):**
 - `landarea.nc`: Land/Glacier/Sea surface area (km^2). Land is positive, glaciers are negative (abs. value), and sea is zero.
-- `landarea/4.vectors/land_surface_<year>.geojson.gz`: Vector coastline and surface phase geometries derived from the same pipeline.
-- `landarea/3.rasters/elevation_<year>.png`: Mean elevation in metres relative to contemporaneous sea level.
+- `landarea/land_surface_<year>.geojson.gz`: Vector coastline and surface phase geometries derived from the same pipeline.
+- `landarea/elevation_<year>.png`: Mean elevation in metres relative to contemporaneous sea level.
 
 **Biomes & Climate (int16):**
 
